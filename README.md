@@ -18,7 +18,7 @@
 <a id="demo"></a>
 ## 🎬 演示
 
-https://github.com/user-attachments/assets/bca69174-10d6-44c4-a73e-7b95e8eefde9
+![DrawAI：从聊天需求到完整可编辑 PPTX](assets/readme/drawai-pptx.gif)
 
 <a id="news"></a>
 ## 🔥 News

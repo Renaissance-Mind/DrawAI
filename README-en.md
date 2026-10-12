@@ -18,7 +18,7 @@ Use the same DrawAI installation in an Agent Session, the browser Workbench or C
 <a id="demo"></a>
 ## 🎬 Demo
 
-https://github.com/user-attachments/assets/bca69174-10d6-44c4-a73e-7b95e8eefde9
+![DrawAI: from a chat prompt to a complete editable PPTX](assets/readme/drawai-pptx.gif)
 
 <a id="news"></a>
 ## 🔥 News
