@@ -15,6 +15,7 @@ CaseStatus = Literal[
     "analysis_running",
     "assets_review",
     "svg_running",
+    "page_running",
     "completed",
     "failed",
     "canceled",

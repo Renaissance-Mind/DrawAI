@@ -1,5 +1,5 @@
 export type SourceStrategy = "svg_self_draw" | "crop" | "crop_nobg";
-export type RunCompatibilityMode = "v2" | "legacy_readonly" | "none";
+export type RunCompatibilityMode = "v2" | "page" | "legacy_readonly" | "none";
 export type V2AssetStatus = "pending" | "running" | "ok" | "failed" | "unsupported" | string;
 export type AssetGeometry =
   | { kind: "bbox"; bbox: [number, number, number, number]; coordinate_system?: string }
@@ -13,6 +13,7 @@ export type CaseStatus =
   | "analysis_running"
   | "assets_review"
   | "svg_running"
+  | "page_running"
   | "completed"
   | "failed"
   | "canceled";

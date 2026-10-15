@@ -22,6 +22,7 @@ class Object(Model):
     kind: str = "shape"
     properties: dict[str, Any] = Field(default_factory=dict)
     children: list[Object] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     native_xml: str | None = None
     source_shape_id: int | None = None
     baseline: dict[str, Any] | None = None
@@ -50,6 +51,7 @@ class Page(Model):
     id: str
     properties: dict[str, Any] = Field(default_factory=dict)
     objects: list[Object] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     source_slide: int | None = None
     baseline: dict[str, Any] | None = None
 

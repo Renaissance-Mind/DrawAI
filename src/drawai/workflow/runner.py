@@ -694,6 +694,10 @@ def _required_output_path(
 
 def _mirror_deliverable(root: Path, artifact: Mapping[str, Any]) -> str:
     source = _resolve_inside(root, artifact["path"])
+    if artifact.get("type") == "page" or artifact.get("format_id") == "presentation.document.v1":
+        from drawai.presentation_page import copy_document_bundle
+        destination = copy_document_bundle(source, root / "exports" / "page.document.json")
+        return _run_relative(root, destination)
     destination = _compatibility_destination(root, artifact, source)
     if destination is None:
         return ""
@@ -710,10 +714,12 @@ def _compatibility_destination(
 ) -> Path | None:
     artifact_type = str(artifact.get("type") or "")
     format_id = str(artifact.get("format_id") or "")
+    if artifact_type == "page" or format_id == "presentation.document.v1":
+        return root / "exports" / "page.document.json"
     if artifact_type == "semantic_svg" or format_id == "drawai.semantic_svg.v1":
         return root / "svg" / "semantic.svg"
     if artifact_type == "pptx" or format_id == "drawai.pptx.v1":
-        return root / "exports" / "semantic.svg_to_ppt.pptx"
+        return root / "exports" / "slide_deck.pptx"
     return root / "outputs" / source.name
 
 

@@ -16,7 +16,7 @@ def test_builtin_agent_nodes_follow_workbench_settings_by_default(tmp_path: Path
     template = load_workflow_template_by_id(tmp_path / "workspace", "default_drawai_dag")
     original_nodes = {node.node_id: node for node in template.nodes}
 
-    for node_id in ("page_spec_refine", "svg_compose"):
+    for node_id in ("page_refine", "page_compose"):
         config = original_nodes[node_id].config
         assert config["provider_id"] == DEFAULT_AGENT_PROVIDER_ID
         for key in AGENT_RUNTIME_KEYS:
@@ -35,7 +35,7 @@ def test_builtin_agent_nodes_follow_workbench_settings_by_default(tmp_path: Path
     )
 
     effective_nodes = {node.node_id: node for node in effective.nodes}
-    for node_id in ("page_spec_refine", "svg_compose"):
+    for node_id in ("page_refine", "page_compose"):
         config = effective_nodes[node_id].config
         assert config["provider_id"] == "hermes_acp"
         assert config["model"] == "hermes-model"
@@ -54,7 +54,7 @@ def test_builtin_agent_nodes_use_one_hour_workbench_default(tmp_path: Path) -> N
     )
 
     effective_nodes = {node.node_id: node for node in effective.nodes}
-    for node_id in ("page_spec_refine", "svg_compose"):
+    for node_id in ("page_refine", "page_compose"):
         assert effective_nodes[node_id].config["timeout_seconds"] == 3600
 
 
@@ -62,7 +62,7 @@ def test_explicit_dag_agent_runtime_settings_win_over_workbench_settings(tmp_pat
     template = load_workflow_template_by_id(tmp_path / "workspace", "default_drawai_dag")
     nodes = []
     for node in template.nodes:
-        if node.node_id == "page_spec_refine":
+        if node.node_id == "page_refine":
             nodes.append(
                 replace(
                     node,
@@ -92,14 +92,14 @@ def test_explicit_dag_agent_runtime_settings_win_over_workbench_settings(tmp_pat
     )
 
     effective_nodes = {node.node_id: node for node in effective.nodes}
-    explicit_config = effective_nodes["page_spec_refine"].config
+    explicit_config = effective_nodes["page_refine"].config
     assert explicit_config["provider_id"] == "kimi_cli"
     assert explicit_config["model"] == "kimi-model"
     assert explicit_config["reasoning_effort"] == "low"
     assert "fast" not in explicit_config
     assert explicit_config["timeout_seconds"] == 120
 
-    default_config = effective_nodes["svg_compose"].config
+    default_config = effective_nodes["page_compose"].config
     assert default_config["provider_id"] == "hermes_acp"
     assert default_config["model"] == "hermes-model"
     assert default_config["reasoning_effort"] == "medium"

@@ -37,6 +37,16 @@ class DrawAITool:
 
 def drawai_tool_registry() -> dict[str, DrawAITool]:
     return {
+        "presentation": DrawAITool(
+            tool_id="presentation", summary="Create, inspect and directly export native Page documents to PPTX. Geometry uses points.",
+            parameters=("schema: print presentation.document.v1 schema.", "capabilities [--property <id>]: query native property contracts.",
+                        "export <document.json> --pptx <new.pptx> [--report <new.json>]: export native objects directly.",
+                        "inspect <pptx> [--output <new.json>]: inspect editable native objects.",
+                        "render <pptx> --output-dir <new directory>: render actual PPTX using LibreOffice/Poppler.",
+                        "validate <pptx>: check native package relationships and XML."),
+            examples=("presentation schema", "presentation export page.document.json --pptx preview.pptx --report export.json"),
+            runner=_presentation_tool,
+        ),
         "ppt": DrawAITool(
             tool_id="ppt",
             summary="用 Python 创建和编辑原生 PPTX，复用模板并插入 DrawAI SVG 转出的原生图形。",
@@ -63,8 +73,8 @@ def drawai_tool_registry() -> dict[str, DrawAITool]:
                 "validate --format-id <format_id> --path <file>: 校验具体文件并输出 JSON。",
             ),
             examples=(
-                "format describe drawai.page_spec.v1",
-                "format validate --format-id drawai.page_spec.v1 --path nodes/asset_prepare/runs/001/output/page_spec.json",
+                "format describe presentation.document.v1",
+                "format validate --format-id presentation.document.v1 --path nodes/asset_prepare/runs/001/output/page.document.json",
             ),
             runner=_format_tool,
         ),
@@ -516,3 +526,8 @@ def _prepend_pythonpath(src_dir: Path, current: str | None) -> str:
 
 def _print_json(payload: Mapping[str, Any]) -> None:
     print(json.dumps(dict(payload), ensure_ascii=False, indent=2))
+
+
+def _presentation_tool(argv: Sequence[str]) -> int:
+    from pptx_skill.cli import pptx_cli
+    return pptx_cli(argv)

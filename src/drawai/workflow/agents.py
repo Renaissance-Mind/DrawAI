@@ -29,6 +29,8 @@ from .agent_prompt_defaults import (
     render_page_spec_refine_task,
     render_page_spec_refine_task_zh,
 )
+from .page_prompt_defaults import PAGE_REFINE_TASK, PAGE_COMPOSE_TASK, PAGE_CONSTRAINTS, render_page_refine_task
+from drawai.presentation_page import normalize_page_processing_types
 from drawai.tooling import render_drawai_tool_prompt_section
 
 from .formats import default_format_contract_descriptions, default_format_registry
@@ -47,6 +49,7 @@ DANGEROUS_AGENT_CONFIG_KEYS = (
 SVG_AGENT_TIMEOUT_SECONDS = DEFAULT_AGENT_TIMEOUT_SECONDS
 
 TYPE_CONTRACTS = {
+    "page": "presentation.document.v1 with one native Page in pages, objects with properties and children, document assets. Geometry uses pt. Source evidence and processing instructions use Page/Object.metadata.",
     "image": "栅格图像文件。把它作为视觉证据；除非当前 node 声明了 image output，否则不要改写它。",
     "element_candidates": (
         "fusion/refinement 之前的 parser candidate elements。JSON 包含 candidate_id、source_parser、"
@@ -342,6 +345,14 @@ def svg_agent_preset() -> AgentPreset:
     )
 
 
+def native_page_agent_preset(preset_id: str) -> AgentPreset:
+    return AgentPreset(preset_id=preset_id, title="Page Refine" if preset_id == "page_refine" else "Page Compose",
+                       provider_id="codex_sdk", task=PAGE_REFINE_TASK if preset_id == "page_refine" else PAGE_COMPOSE_TASK,
+                       outputs=(AgentOutputDeclaration(port_id="page", path="output/page.document.json",
+                                format_id="presentation.document.v1", type="page", description="Native one-page document."),),
+                       constraints=PAGE_CONSTRAINTS)
+
+
 def custom_agent_preset() -> AgentPreset:
     return AgentPreset(
         preset_id="custom_agent",
@@ -362,6 +373,8 @@ def custom_agent_preset() -> AgentPreset:
 
 
 def agent_preset_by_id(preset_id: str) -> AgentPreset:
+    if preset_id in {"page_refine", "page_compose"}:
+        return native_page_agent_preset(preset_id)
     if preset_id == "run0_element_refine":
         return run0_agent_preset()
     if preset_id == "page_spec_refine":
@@ -507,7 +520,7 @@ def _render_prompt_text(
             ),
         ]
     )
-    if provider_id == DRAWAI_TOOL_AGENT_PROVIDER:
+    if provider_id == DRAWAI_TOOL_AGENT_PROVIDER and not any(item.get("type") == "page" for item in outputs):
         semantic_svg_output = _first_output_by_type(outputs, "semantic_svg")
         page_spec_input = _first_input_by_type(inputs, "page_spec")
         page_spec_output = _first_output_by_type(outputs, "page_spec")
@@ -943,6 +956,10 @@ def _runtime_context(runtime_context: Mapping[str, Any] | None) -> Mapping[str, 
 
 
 def _validate_agent_config(config: Mapping[str, Any]) -> None:
+    if "page_task_customized" in config and not isinstance(config["page_task_customized"], bool):
+        raise ValueError("page_task_customized must be a boolean")
+    if "page_processing_types" in config:
+        normalize_page_processing_types(config["page_processing_types"])
     for key in DANGEROUS_AGENT_CONFIG_KEYS:
         if key in config:
             raise ValueError(f"Agent node config cannot override {key}")
@@ -1069,6 +1086,8 @@ def _agent_task(preset: AgentPreset, config: Mapping[str, Any]) -> str:
     if not isinstance(raw, str):
         raise ValueError("Agent task must be a string")
     task = raw.strip()
+    if preset.preset_id == "page_refine" and task.startswith("DrawAI 原生 Page 精修任务。") and config.get("page_task_customized") is not True:
+        return render_page_refine_task(config.get("page_processing_types"), operation_catalog=config.get("page_processing_operations"))
     if not task:
         raise ValueError("Agent task must be non-empty")
     if (

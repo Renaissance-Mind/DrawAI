@@ -116,6 +116,19 @@ Workbench 的任务和上传文件默认写到：
 ~/.drawai/workbench/
 ```
 
+原生 Page 工作流的单图任务目录包含：
+
+```text
+page.document.json
+nodes/<node_id>/runs/<attempt>/
+exports/page.document.json
+exports/slide_deck.pptx
+previews/page.png
+reports/pptx_export_report.json
+```
+
+`page.document.json` 与其相对路径素材共同保存可编辑制作源；页面预览由实际 PPTX 渲染产生。
+
 ## 💬 联系我们
 
 欢迎通过 [GitHub Issue](https://github.com/Renaissance-Mind/DrawAI/issues) 反馈问题，也欢迎直接提交 PR。想参与测试或了解最新进展，也可以扫码加入 DrawAI 微信群。
@@ -129,11 +142,12 @@ Workbench 的任务和上传文件默认写到：
 DrawAI 的目标不是把原图简单塞进 PPT，而是尽量生成可编辑、可检查、可继续加工的结果：
 
 - `package`：完整运行数据包，记录元素、素材、处理结果和导出状态
-- `svg`：主要可编辑矢量结果
+- `page.document.json`：Workbench 与 Session 共用的原生页面制作源
+- `svg`：可选静态投影及历史矢量结果
 - `pptx`：可直接进入幻灯片流程的导出结果
 - `psd`：TODO
 
-当前 PPTX 导出固定使用内置 native-shape converter，将 SVG primitives、文本和局部图片转成 PowerPoint 原生 DrawingML 形状和图片；不再提供 SVG 嵌入或外部转换器切换。
+Workbench 的 DAG 使用 `presentation.document.v1`：SAM/OCR → Page Fuse → Page Refine → Asset Prepare → Page Compose → Export PPTX。页面包含原生文字、形状、连线、表格、图表和局部图片，直接导出可编辑 PPTX。制作源、素材、节点日志和实际 PPTX 预览均可检查，详见 [Workbench 原生 Page 流程](skills/drawai-image2ppt/references/workbench-pages.md)。
 
 ## 📚 更多文档
 

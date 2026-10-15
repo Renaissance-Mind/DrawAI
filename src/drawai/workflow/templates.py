@@ -10,16 +10,16 @@ from ..prompt_plan import DEFAULT_SAM3_PROMPTS
 from .agent_prompt_defaults import (
     CUSTOM_AGENT_CONSTRAINTS,
     CUSTOM_AGENT_TASK,
-    DEFAULT_PAGE_SPEC_REFINE_PROCESSING_TYPES,
     PAGE_SPEC_REFINE_CONSTRAINTS,
     PAGE_SPEC_REFINE_TASK,
-    PAGE_SPEC_REFINE_TASK_ZH,
     RUN0_ELEMENT_REFINE_CONSTRAINTS,
     RUN0_ELEMENT_REFINE_TASK,
     SVG_GENERATION_CONSTRAINTS,
     SVG_GENERATION_TASK_ZH,
     normalize_page_spec_processing_types,
 )
+from .page_prompt_defaults import PAGE_REFINE_TASK, PAGE_COMPOSE_TASK, PAGE_CONSTRAINTS
+from drawai.presentation_page import PAGE_PROCESSING_TYPES
 from .schema import (
     WORKFLOW_TEMPLATE_SCHEMA,
     WorkflowEdge,
@@ -48,259 +48,137 @@ _BUILTIN_TEMPLATE_IDS = (
 )
 
 
+def _page_input(port_id: str = "page", *, required: bool = True) -> WorkflowPort:
+    return _input(
+        port_id,
+        "Page",
+        ("page",),
+        formats=("presentation.document.v1",),
+        required=required,
+        description="Single native Page document; all geometry is in points.",
+    )
+
+
+def _page_output(port_id: str = "page", *, deliverable: bool = False) -> WorkflowPort:
+    return _output(
+        port_id,
+        "Page",
+        ("page",),
+        formats=("presentation.document.v1",),
+        deliverable=deliverable,
+        description="Native Page, objects and portable document assets.",
+    )
+
+
+def _page_agent(
+    node_id: str,
+    title: str,
+    preset: str,
+    task: str,
+    x: float,
+    *,
+    deliverable: bool = False,
+) -> WorkflowNode:
+    config = {
+        "preset_id": preset,
+        "provider_id": "default",
+        "task": task,
+        "constraints": list(PAGE_CONSTRAINTS),
+        "drawai_tools": ["format", "presentation"],
+        "outputs": [
+            {
+                "port_id": "page",
+                "path": "output/page.document.json",
+                "format_id": "presentation.document.v1",
+                "type": "page",
+                "description": "Native one-page presentation document.",
+            }
+        ],
+    }
+    if preset == "page_refine":
+        config["page_processing_types"] = list(PAGE_PROCESSING_TYPES)
+    return WorkflowNode(
+        node_id=node_id,
+        node_type="agent",
+        title=title,
+        inputs=(
+            _input("image", "Image", ("image",), formats=("drawai.image.v1",)),
+            _page_input(),
+        ),
+        outputs=(_page_output(deliverable=deliverable),),
+        config=config,
+        position={"x": x, "y": 160},
+    )
+
+
 def default_drawai_workflow_template() -> WorkflowTemplate:
-    return WorkflowTemplate(
-        template_id=DEFAULT_WORKFLOW_TEMPLATE_ID,
-        name="Image-to-PPTX",
-        description="Built-in PageSpec-first workflow that turns one or more images into editable SVG/PPTX outputs.",
-        nodes=(
-            WorkflowNode(
-                node_id="input",
-                node_type="input",
-                title="Input",
-                outputs=(
-                    _output(
-                        "image",
-                        "Image",
-                        ("image",),
-                        formats=("drawai.image.v1",),
-                        description="Original one-page raster image. Treat this as the visual source of truth.",
-                    ),
-                ),
-                position={"x": 0, "y": 160},
+    nodes = [
+        WorkflowNode(
+            node_id="input",
+            node_type="input",
+            title="Input",
+            outputs=(
+                _output("image", "Image", ("image",), formats=("drawai.image.v1",)),
             ),
+            position={"x": 0, "y": 160},
+        )
+    ]
+    for processor, y in (("sam_parse", 40), ("ocr_parse", 280)):
+        config = {"processor_id": processor, "stage": processor}
+        if processor == "sam_parse":
+            config["prompts"] = _sam3_prompt_configs()
+        nodes.append(
             WorkflowNode(
-                node_id="sam_parse",
+                node_id=processor,
                 node_type="processor",
-                title="SAM Parse",
+                title="SAM Parse" if processor == "sam_parse" else "OCR Parse",
                 inputs=(
-                    _input(
-                        "image",
-                        "Image",
-                        ("image",),
-                        description="Original page image for SAM segmentation proposals.",
-                    ),
+                    _input("image", "Image", ("image",), formats=("drawai.image.v1",)),
                 ),
-                outputs=(
-                    _output(
-                        "sam_page_spec",
-                        "SAM Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="PageSpec evidence produced from SAM regions for this page.",
-                    ),
-                ),
-                config={
-                    "processor_id": "sam_parse",
-                    "stage": "sam_parse",
-                    "prompts": _sam3_prompt_configs(),
-                },
-                position={"x": 280, "y": 80},
-            ),
+                outputs=(_page_output(),),
+                config=config,
+                position={"x": 280, "y": y},
+            )
+        )
+    nodes.extend(
+        [
             WorkflowNode(
-                node_id="ocr_parse",
+                node_id="page_fuse",
                 node_type="processor",
-                title="OCR Parse",
-                inputs=(
-                    _input(
-                        "image",
-                        "Image",
-                        ("image",),
-                        description="Original page image for OCR text box detection.",
-                    ),
-                ),
-                outputs=(
-                    _output(
-                        "ocr_page_spec",
-                        "OCR Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="PageSpec evidence produced from OCR text boxes for this page.",
-                    ),
-                ),
-                config={"processor_id": "ocr_parse", "stage": "ocr_parse"},
-                position={"x": 280, "y": 240},
-            ),
-            WorkflowNode(
-                node_id="page_spec_fuse",
-                node_type="processor",
-                title="PageSpec Fuse",
-                inputs=(
-                    _input(
-                        "sam_page_spec",
-                        "SAM Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="SAM-derived PageSpec evidence to fuse with OCR evidence.",
-                    ),
-                    _input(
-                        "ocr_page_spec",
-                        "OCR Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="OCR-derived PageSpec evidence to fuse with SAM evidence.",
-                    ),
-                ),
-                outputs=(
-                    _output(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="Fused PageSpec evidence from connected parser nodes. This is still evidence, not final refined truth.",
-                    ),
-                ),
-                config={"processor_id": "page_spec_fuse", "stage": "fuse_elements"},
+                title="Page Fuse",
+                inputs=(_page_input("sam_page"), _page_input("ocr_page")),
+                outputs=(_page_output(),),
+                config={"processor_id": "page_fuse", "stage": "fuse_elements"},
                 position={"x": 560, "y": 160},
             ),
-            WorkflowNode(
-                node_id="page_spec_refine",
-                node_type="agent",
-                title="PageSpec Refine",
-                inputs=(
-                    _input(
-                        "image",
-                        "Image",
-                        ("image",),
-                        formats=("drawai.image.v1",),
-                        description="Original page image. Use as visual truth for bbox, text, object boundaries, and crop/crop_nobg decisions.",
-                    ),
-                    _input(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="Upstream PageSpec evidence to refine directly. Keep decisions in PageSpec elements and metadata.",
-                    ),
-                ),
-                outputs=(
-                    _output(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="Refined one-page PageSpec JSON. Elements are the source of truth for downstream asset preparation.",
-                    ),
-                ),
-                config={
-                    "preset_id": "page_spec_refine",
-                    "provider_id": "default",
-                    "page_spec_processing_types": list(DEFAULT_PAGE_SPEC_REFINE_PROCESSING_TYPES),
-                    "task": PAGE_SPEC_REFINE_TASK,
-                    "constraints": list(PAGE_SPEC_REFINE_CONSTRAINTS),
-                    "drawai_tools": ["format"],
-                    "outputs": [
-                        {
-                            "port_id": "page_spec",
-                            "path": "output/page_spec.json",
-                            "format_id": "drawai.page_spec.v1",
-                            "type": "page_spec",
-                            "description": "Refined one-page PageSpec JSON.",
-                        }
-                    ],
-                },
-                position={"x": 840, "y": 160},
+            _page_agent(
+                "page_refine", "Page Refine", "page_refine", PAGE_REFINE_TASK, 840
             ),
             WorkflowNode(
                 node_id="asset_prepare",
                 node_type="processor",
                 title="Asset Prepare",
                 inputs=(
-                    _input(
-                        "image",
-                        "Image",
-                        ("image",),
-                        formats=("drawai.image.v1",),
-                        description="Original page image used to crop and remove backgrounds for PageSpec raster elements.",
-                    ),
-                    _input(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="Refined PageSpec whose element build.processing_type controls asset materialization.",
-                    ),
+                    _input("image", "Image", ("image",), formats=("drawai.image.v1",)),
+                    _page_input(),
                 ),
-                outputs=(
-                    _output(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="Materialized PageSpec. crop/crop_nobg elements contain element.materialization paths relative to this bundle.",
-                    ),
-                ),
+                outputs=(_page_output(),),
                 config={"processor_id": "asset_prepare", "stage": "process_assets"},
                 position={"x": 1120, "y": 160},
             ),
-            WorkflowNode(
-                node_id="svg_compose",
-                node_type="agent",
-                title="SVG Compose",
-                inputs=(
-                    _input(
-                        "image",
-                        "Image",
-                        ("image",),
-                        formats=("drawai.image.v1",),
-                        description="Original page image. Use as visual truth while composing and comparing the SVG.",
-                    ),
-                    _input(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        description="Materialized PageSpec from asset_prepare. Use element ids, bbox/style/text/build fields, and materialization paths for allowed crop/crop_nobg raster hrefs.",
-                    ),
-                ),
-                outputs=(
-                    _output(
-                        "semantic_svg",
-                        "Semantic SVG",
-                        ("semantic_svg",),
-                        formats=("drawai.semantic_svg.v1",),
-                        deliverable=True,
-                        description="Editable semantic SVG final for preview, PPT export, and final outputs.",
-                    ),
-                ),
-                config={
-                    "preset_id": "svg_generation",
-                    "provider_id": "default",
-                    "task": SVG_GENERATION_TASK_ZH,
-                    "constraints": list(SVG_GENERATION_CONSTRAINTS),
-                    "drawai_tools": ["format", "page-spec-assets", "svg-validate"],
-                    "outputs": [
-                        {
-                            "port_id": "semantic_svg",
-                            "path": "output/semantic.svg",
-                            "format_id": "drawai.semantic_svg.v1",
-                            "type": "semantic_svg",
-                            "description": "Editable semantic SVG rooted at an svg element.",
-                        }
-                    ],
-                },
-                position={"x": 1400, "y": 160},
+            _page_agent(
+                "page_compose",
+                "Page Compose",
+                "page_compose",
+                PAGE_COMPOSE_TASK,
+                1400,
+                deliverable=True,
             ),
             WorkflowNode(
-                node_id="svg_to_ppt",
+                node_id="pptx_export",
                 node_type="export",
-                title="SVG to PPT",
-                inputs=(
-                    _input(
-                        "semantic_svg",
-                        "Semantic SVG",
-                        ("semantic_svg",),
-                        description="Final semantic SVG produced by svg_compose.",
-                    ),
-                    _input(
-                        "page_spec",
-                        "Page Spec",
-                        ("page_spec",),
-                        formats=("drawai.page_spec.v1",),
-                        required=False,
-                        description="Optional materialized PageSpec for SVG-to-PPT export context.",
-                    ),
-                ),
+                title="Export PPTX",
+                inputs=(_page_input(),),
                 outputs=(
                     _output(
                         "pptx",
@@ -308,10 +186,9 @@ def default_drawai_workflow_template() -> WorkflowTemplate:
                         ("pptx",),
                         formats=("drawai.pptx.v1",),
                         deliverable=True,
-                        description="Editable PPTX export generated from the semantic SVG.",
                     ),
                 ),
-                config={"exporter_id": "svg_to_ppt"},
+                config={"exporter_id": "page_to_pptx"},
                 position={"x": 1680, "y": 160},
             ),
             WorkflowNode(
@@ -322,9 +199,8 @@ def default_drawai_workflow_template() -> WorkflowTemplate:
                     _input(
                         "deliverables",
                         "Deliverables",
-                        ("semantic_svg", "pptx"),
+                        ("page", "pptx"),
                         cardinality="many",
-                        description="Collect final deliverable artifacts from upstream nodes.",
                     ),
                 ),
                 outputs=(
@@ -338,208 +214,111 @@ def default_drawai_workflow_template() -> WorkflowTemplate:
                 config={"auto_collect_deliverables": True},
                 position={"x": 1960, "y": 160},
             ),
-        ),
-        edges=(
-            _edge("input", "image", "sam_parse", "image"),
-            _edge("input", "image", "ocr_parse", "image"),
-            _edge("input", "image", "page_spec_refine", "image"),
-            _edge("input", "image", "asset_prepare", "image"),
-            _edge("input", "image", "svg_compose", "image"),
-            _edge("sam_parse", "sam_page_spec", "page_spec_fuse", "sam_page_spec"),
-            _edge("ocr_parse", "ocr_page_spec", "page_spec_fuse", "ocr_page_spec"),
-            _edge("page_spec_fuse", "page_spec", "page_spec_refine", "page_spec"),
-            _edge("page_spec_refine", "page_spec", "asset_prepare", "page_spec"),
-            _edge("asset_prepare", "page_spec", "svg_compose", "page_spec"),
-            _edge("svg_compose", "semantic_svg", "svg_to_ppt", "semantic_svg"),
-            _edge("asset_prepare", "page_spec", "svg_to_ppt", "page_spec"),
-            _edge("svg_compose", "semantic_svg", "output", "deliverables"),
-            _edge("svg_to_ppt", "pptx", "output", "deliverables"),
-        ),
+        ]
+    )
+    edges = [
+        _edge("input", "image", node, "image")
+        for node in (
+            "sam_parse",
+            "ocr_parse",
+            "page_refine",
+            "asset_prepare",
+            "page_compose",
+        )
+    ]
+    edges += [
+        _edge("sam_parse", "page", "page_fuse", "sam_page"),
+        _edge("ocr_parse", "page", "page_fuse", "ocr_page"),
+    ]
+    edges += [
+        _edge(left, "page", right, "page")
+        for left, right in (
+            ("page_fuse", "page_refine"),
+            ("page_refine", "asset_prepare"),
+            ("asset_prepare", "page_compose"),
+            ("page_compose", "pptx_export"),
+        )
+    ]
+    edges += [
+        _edge("page_compose", "page", "output", "deliverables"),
+        _edge("pptx_export", "pptx", "output", "deliverables"),
+    ]
+    return WorkflowTemplate(
+        template_id=DEFAULT_WORKFLOW_TEMPLATE_ID,
+        name="Image-to-PPTX",
+        version=2,
+        description="Native Page reconstruction and direct editable PPTX export.",
+        nodes=tuple(nodes),
+        edges=tuple(edges),
         defaults={
             "builtin": True,
             "read_only": True,
             "agent_provider_id": "default",
+            "page_format": "presentation.document.v1",
         },
     )
 
 
 def simple_drawai_workflow_template() -> WorkflowTemplate:
     base = default_drawai_workflow_template()
-    removed_node_ids = {"ocr_parse", "sam_parse"}
-    nodes: list[WorkflowNode] = []
-    for node in base.nodes:
-        if node.node_id in removed_node_ids:
-            continue
-        if node.node_id != "page_spec_fuse":
-            nodes.append(node)
-            continue
-        nodes.append(
-            replace(
-                node,
-                title="PageSpec Initialize",
-                inputs=(
-                    _input(
-                        "image",
-                        "Image",
-                        ("image",),
-                        formats=("drawai.image.v1",),
-                        description="Original page image used to initialize the page canvas.",
-                    ),
-                ),
-                config={"processor_id": "page_spec_seed", "stage": "fuse_elements"},
-            )
+    removed = {"sam_parse", "ocr_parse"}
+    nodes = tuple(
+        replace(
+            node,
+            title="Page Initialize",
+            inputs=(
+                _input("image", "Image", ("image",), formats=("drawai.image.v1",)),
+            ),
+            config={"processor_id": "page_seed", "stage": "fuse_elements"},
         )
-
+        if node.node_id == "page_fuse"
+        else node
+        for node in base.nodes
+        if node.node_id not in removed
+    )
     edges = tuple(
         edge
         for edge in base.edges
-        if edge.source_node_id not in removed_node_ids
-        and edge.target_node_id not in removed_node_ids
+        if edge.source_node_id not in removed and edge.target_node_id not in removed
     )
-    edges = (*edges, _edge("input", "image", "page_spec_fuse", "image"))
-
     return replace(
         base,
         template_id=SIMPLE_WORKFLOW_TEMPLATE_ID,
         name="Simple",
-        description="Built-in PageSpec-first image reconstruction workflow.",
-        nodes=tuple(nodes),
-        edges=edges,
+        nodes=nodes,
+        edges=(*edges, _edge("input", "image", "page_fuse", "image")),
     )
 
 
 def processor_test_page_spec_assets_workflow_template() -> WorkflowTemplate:
     base = default_drawai_workflow_template()
-    keep_node_ids = {
-        "input",
-        "sam_parse",
-        "ocr_parse",
-        "page_spec_fuse",
-        "page_spec_refine",
-        "asset_prepare",
-        "output",
-    }
-    nodes: list[WorkflowNode] = []
-    for node in base.nodes:
-        if node.node_id not in keep_node_ids:
-            continue
-        if node.node_id == "page_spec_refine":
-            nodes.append(
-                replace(
-                    node,
-                    config={
-                        **dict(node.config),
-                        "page_spec_processing_types": list(PROCESSOR_TEST_PAGE_SPEC_PROCESSING_TYPES),
-                    },
-                )
-            )
-            continue
-        if node.node_id == "asset_prepare":
-            outputs = (
-                replace(
-                    node.outputs[0],
-                    description=(
-                        "Materialized PageSpec plus processor placement preview. "
-                        "crop/crop_nobg/image_generate/image_edit elements contain active materialization paths."
-                    ),
-                ),
-                _output(
-                    "processor_preview",
-                    "Processor Preview",
-                    ("semantic_svg",),
-                    formats=("drawai.semantic_svg.v1",),
-                    deliverable=True,
-                    description="Deterministic SVG preview that places processed active assets back into PageSpec boxes.",
-                ),
-            )
-            nodes.append(replace(node, outputs=outputs, position={"x": 1120, "y": 160}))
-            continue
-        if node.node_id == "output":
-            nodes.append(
-                replace(
-                    node,
-                    inputs=(
-                        _input(
-                            "deliverables",
-                            "Deliverables",
-                            ("page_spec", "semantic_svg"),
-                            cardinality="many",
-                            description="Collect processor-test PageSpec outputs from asset_prepare.",
-                        ),
-                    ),
-                    position={"x": 1400, "y": 160},
-                )
-            )
-            continue
-        nodes.append(node)
-
+    removed = {"page_compose", "pptx_export"}
+    nodes = tuple(
+        replace(node, outputs=(_page_output(deliverable=True),))
+        if node.node_id == "asset_prepare"
+        else node
+        for node in base.nodes
+        if node.node_id not in removed
+    )
     edges = tuple(
         edge
         for edge in base.edges
-        if edge.source_node_id in keep_node_ids
-        and edge.target_node_id in keep_node_ids
-        and edge.source_node_id not in {"svg_compose", "svg_to_ppt"}
-        and edge.target_node_id not in {"svg_compose", "svg_to_ppt"}
+        if edge.source_node_id not in removed and edge.target_node_id not in removed
     )
-    edges = (
-        *edges,
-        _edge("asset_prepare", "page_spec", "output", "deliverables"),
-        _edge("asset_prepare", "processor_preview", "output", "deliverables"),
-    )
-    defaults = dict(base.defaults)
-    defaults["builtin"] = True
-    defaults["read_only"] = True
     return replace(
         base,
         template_id=PROCESSOR_TEST_WORKFLOW_TEMPLATE_ID,
-        name="Processor Test: PageSpec Assets",
-        description=(
-            "Built-in PageSpec workflow for testing asset_prepare processor choices and placement "
-            "without SVG Compose or PPT export."
-        ),
-        nodes=tuple(nodes),
-        edges=edges,
-        defaults=defaults,
+        name="Processor Test: Page Assets",
+        nodes=nodes,
+        edges=(*edges, _edge("asset_prepare", "page", "output", "deliverables")),
     )
 
 
 def image_to_pptx_zh_workflow_template() -> WorkflowTemplate:
-    base = default_drawai_workflow_template()
-    nodes: list[WorkflowNode] = []
-    for node in base.nodes:
-        if node.node_id == "page_spec_refine":
-            nodes.append(
-                replace(
-                    node,
-                    config={
-                        **dict(node.config),
-                        "task": PAGE_SPEC_REFINE_TASK_ZH,
-                    },
-                )
-            )
-            continue
-        if node.node_id == "svg_compose":
-            nodes.append(
-                replace(
-                    node,
-                    config={
-                        **dict(node.config),
-                        "task": SVG_GENERATION_TASK_ZH,
-                    },
-                )
-            )
-            continue
-        nodes.append(node)
-
     return replace(
-        base,
+        default_drawai_workflow_template(),
         template_id=IMAGE_TO_PPTX_ZH_WORKFLOW_TEMPLATE_ID,
         name="Image-to-PPTX-zh",
-        description=(
-            "Built-in PageSpec-first Image-to-PPTX workflow with Chinese task prompts "
-            "for the PageSpec Refine and SVG Compose Agent nodes."
-        ),
-        nodes=tuple(nodes),
     )
 
 
@@ -644,7 +423,7 @@ def workflow_template_from_dict(payload: Mapping[str, Any]) -> WorkflowTemplate:
     schema = _string(payload.get("schema", WORKFLOW_TEMPLATE_SCHEMA), "schema")
     if schema != WORKFLOW_TEMPLATE_SCHEMA:
         raise ValueError(f"unsupported workflow template schema: {schema}")
-    return WorkflowTemplate(
+    template = WorkflowTemplate(
         schema=schema,
         template_id=_string(payload.get("template_id"), "template_id"),
         name=_string(payload.get("name"), "name"),
@@ -654,6 +433,12 @@ def workflow_template_from_dict(payload: Mapping[str, Any]) -> WorkflowTemplate:
         edges=tuple(_edge_from_dict(item, f"edges[{index}]") for index, item in enumerate(_sequence(payload.get("edges"), "edges"))),
         defaults=dict(_mapping(payload.get("defaults", {}), "defaults")),
     )
+
+    from .page_migration import migrate_page_workflow
+    template = migrate_page_workflow(template)
+    if any("presentation.document.v1" in port.formats for node in template.nodes for port in (*node.inputs, *node.outputs)):
+        template = replace(template, defaults={**template.defaults, "page_format": "presentation.document.v1"})
+    return template
 
 
 def _builtin_workflow_template(template_id: str) -> WorkflowTemplate:
@@ -729,6 +514,8 @@ _AGENT_TASK_DEFAULTS = {
     "page_spec_refine": PAGE_SPEC_REFINE_TASK,
     "svg_generation": SVG_GENERATION_TASK_ZH,
     "custom_agent": CUSTOM_AGENT_TASK,
+    "page_refine": PAGE_REFINE_TASK,
+    "page_compose": PAGE_COMPOSE_TASK,
 }
 
 _AGENT_CONSTRAINT_DEFAULTS = {
@@ -736,6 +523,8 @@ _AGENT_CONSTRAINT_DEFAULTS = {
     "page_spec_refine": PAGE_SPEC_REFINE_CONSTRAINTS,
     "svg_generation": SVG_GENERATION_CONSTRAINTS,
     "custom_agent": CUSTOM_AGENT_CONSTRAINTS,
+    "page_refine": PAGE_CONSTRAINTS,
+    "page_compose": PAGE_CONSTRAINTS,
 }
 
 

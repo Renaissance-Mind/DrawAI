@@ -35,6 +35,8 @@ Session 最终制作默认由当前 Agent 实施，沿用真实模型、推理�
 3. 用户指定在工作台手动操作时打开该入口继续。用户要求直接制作或已经确定执行流程时调用 `start`，执行本任务的批次，随后用 `status` 查看真实进度。出现失败或等待素材审阅时处理实际原因；不要把请求发送成功当成成品。
 4. 全部页面完成后调用 `export`，传入本任务的 `batch_id` 和新的 `output_path`，下载完整 PPTX，再按下述文件验收检查。
 
+Workbench 使用 `presentation.document.v1`，经过 Page Refine、Asset Prepare、Page Compose 后直接导出 PPTX。节点契约、素材路径、结果编辑和旧流程迁移见 [Workbench 原生 Page 流程](references/workbench-pages.md)。
+
 只有使用本任务提交结果中的批次 ID 才能启动或导出。`DRAWAI_WORKBENCH_API_URL` 与 `DRAWAI_WORKBENCH_UI_URL` 配置服务地址；本地 Python 路径可用 `DRAWAI_PYTHON` 指定。没有 MCP 时，可在 Workbench 上传相同图像并执行，或使用现有 REST API／CLI 完成同一流程。
 
 ## 当前会话 Skill
@@ -65,4 +67,4 @@ drawai presentation render output/v1/deck.pptx --output-dir output/v1/preview
 
 两种模式都检查实际 PPTX：页数、页序、尺寸、文字与数据、可编辑对象、引用关系，以及预览中的断行、裁剪、遮挡、连线与模板一致性。发现问题后在新版本目录修正并重新导出。模板复制、备注或原生 XML 编辑涉及结构时，目标 PowerPoint 可用则实际打开，确认没有修复提示；不具备该环境时说明实际完成的检查。
 
-最终交付 PPTX、页面预览、视觉图像清单，以及所用脚本、文档源、素材、相关数据和转换报告。Flow 的完整运行包和 Skill 的文档模型保留各自实际来源；统一阶段输入与交付，不把内部数据格式差异伪装成同一种运行记录。
+最终交付 PPTX、页面预览、视觉图像清单，以及所用脚本、文档源、素材、相关数据和转换报告。两种模式共用原生文档模型；Flow 另行保留各节点的输入、输出与执行日志。

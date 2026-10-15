@@ -21,6 +21,8 @@ import {
   getHealth,
   getRunPackage,
   getSvgSource,
+  getPageDocument,
+  savePageDocument,
   getWorkbenchAgentSettings,
   getWorkbenchStatusOverview,
   getWorkflowNodeViewer,
@@ -43,6 +45,7 @@ import {
   continueWorkflowCase,
   type WorkbenchRerunStage,
 } from "./api";
+import "./nativePage.css";
 import ImageGenStudio from "./ImageGenStudio";
 import WorkflowWorkspace from "./WorkflowWorkspace";
 import {
@@ -483,10 +486,10 @@ export default function App() {
 
   function optimisticRunCaseStatus(caseRecord: CaseRecord, stage: WorkbenchRerunStage): CaseRecord {
     const canonicalStage = canonicalPipelineStage(stage) || stage;
-    const reconstruction = canonicalStage === "process_assets" || canonicalStage === "compose_svg" || canonicalStage === "export";
+    const reconstruction = canonicalStage === "process_assets" || canonicalStage === "compose_page" || canonicalStage === "compose_svg" || canonicalStage === "export";
     return {
       ...caseRecord,
-      status: reconstruction ? "svg_running" : "analysis_running",
+      status: reconstruction ? (caseRecord.compatibility_mode === "page" || canonicalStage === "compose_page" ? "page_running" : "svg_running") : "analysis_running",
       phase: reconstruction ? "reconstruction" : "analysis",
       stage: canonicalStage,
       error_message: "",
@@ -607,6 +610,10 @@ export default function App() {
     setCaseProgress(await getCaseProgress(caseId));
     setNodeArtifactViewer(null);
     clearAssetEditingState();
+    if (detail.case.compatibility_mode === "page") {
+      setRunCompatibility("page");
+      return { detail, hasAssetPlan: false, compatibility: "page" };
+    }
     const hasV2Package = await loadV2PackageForCase(caseId);
     if (hasV2Package) {
       return { detail, hasAssetPlan: false, compatibility: "v2" };
@@ -662,7 +669,9 @@ export default function App() {
           const detail = await getCase(activeCase.case.case_id);
           setActiveCase(detail);
           setCaseProgress(await getCaseProgress(activeCase.case.case_id));
-          if (detail.case.compatibility_mode === "v2" || runCompatibility === "v2") {
+          if (detail.case.compatibility_mode === "page") {
+            setRunCompatibility("page");
+          } else if (detail.case.compatibility_mode === "v2" || runCompatibility === "v2") {
             await loadV2PackageForCase(activeCase.case.case_id, selectedV2ElementId, { quiet: true });
           } else if (detail.case.compatibility_mode === "legacy_readonly" && runCompatibility !== "legacy_readonly") {
             applyLegacyCompatibility(detail);
@@ -6252,7 +6261,9 @@ function SvgWorkspace({
 }) {
   return (
     <main className="svg-workspace">
-      {activeCase ? (
+      {activeCase && (activeCase.case.compatibility_mode === "page" || latestArtifact(activeCase.artifacts, "page_document")) ? (
+        <NativePageResult caseDetail={activeCase} onBack={onBackToBoard} onError={onError} />
+      ) : activeCase ? (
         <SvgResultStudio
           caseDetail={activeCase}
           progress={progress}
@@ -6270,12 +6281,52 @@ function SvgWorkspace({
       ) : (
         <>
           <section className="svg-canvas-workspace">
-          <EmptyState label="请选择已有 SVG 结果的图片" />
+          <EmptyState label="请选择已有页面结果的图片" />
           </section>
         </>
       )}
     </main>
   );
+}
+
+function NativePageResult({ caseDetail, onBack, onError }: { caseDetail: CaseDetail; onBack: () => void; onError: (message: string) => void }) {
+  const [source, setSource] = useState("");
+  const [preview, setPreview] = useState("");
+  const [pptxUrl, setPptxUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [status, setStatus] = useState("");
+  const caseId = caseDetail.case.case_id;
+  useEffect(() => {
+    let active = true;
+    setSource(""); setPreview(""); setPptxUrl(""); setStatus("");
+    getPageDocument(caseId).then((result) => {
+      if (!active) return;
+      setSource(JSON.stringify(result.document, null, 2)); setPreview(result.preview_url); setPptxUrl(result.pptx_url);
+    }).catch((error) => { if (active) onError(error instanceof Error ? error.message : String(error)); });
+    return () => { active = false; };
+  }, [caseId, onError]);
+  async function save() {
+    setBusy(true); setStatus("");
+    try {
+      const result = await savePageDocument(caseId, JSON.parse(source));
+      setSource(JSON.stringify(result.document, null, 2)); setPreview(result.preview_url); setPptxUrl(result.pptx_url);
+      setRevision((value) => value + 1); setStatus("Page 已保存并重新导出 PPTX");
+    } catch (error) { onError(error instanceof Error ? error.message : String(error)); }
+    finally { setBusy(false); }
+  }
+  return <section className="native-page-result">
+    <header><button type="button" onClick={onBack}>返回任务</button><strong>{caseDetail.case.name} · Page</strong>
+      {pptxUrl && <a href={pptxUrl + `?revision=${revision}`} download>下载 PPTX</a>}
+      <button type="button" disabled={!source || busy || caseDetail.case.status !== "completed"} onClick={() => void save()}>{busy ? "保存并导出中…" : "保存并导出 PPTX"}</button>
+      <span role="status">{status}</span>
+    </header>
+    <div className="native-page-result-body"><div className="native-page-preview">
+      {preview ? <img src={preview + `?revision=${revision}`} alt="实际 PPTX 页面预览" /> : <EmptyState label={pptxUrl ? "PPTX 已可下载；页面预览需要安装 LibreOffice 与 Poppler" : "页面尚未导出，等待工作流完成"} />}
+    </div><label>Page 文档（位置、尺寸与字号均为 pt）
+      <textarea aria-label="Page 文档" spellCheck={false} value={source} onChange={(event) => setSource(event.target.value)} />
+    </label></div>
+  </section>;
 }
 
 function SvgResultStudio({
@@ -7222,6 +7273,8 @@ function TaskSelectionWorkspace({
             const actionsEnabled = selected;
             const artifacts = selected && activeCase ? activeCase.artifacts : caseArtifacts[item.case_id] || [];
             const svgArtifact = latestArtifact(artifacts, "semantic_svg");
+            const pageArtifact = latestArtifact(artifacts, "page_document");
+            const itemPage = item.compatibility_mode === "page" || Boolean(pageArtifact);
             const pptxArtifact = latestArtifact(artifacts, "pptx");
             const artifactsLoading = Boolean(artifactLoading[item.case_id]);
             const pptxExporting = pptxExportPendingCaseId === item.case_id;
@@ -7285,11 +7338,11 @@ function TaskSelectionWorkspace({
                       className={needsAssetReview ? "task-thumb-action needs-review" : "task-thumb-action"}
                       disabled={!taskAssetsEnabled}
                       onClick={() => {
-                        onOpenCaseAssets(item.case_id);
+                        if (itemPage) onOpenSvgEditor(); else onOpenCaseAssets(item.case_id);
                       }}
                     >
-                      <span className="task-thumb-action__zh">{itemV2 ? "Assets" : "素材"}</span>
-                      <span className="task-thumb-action__en">{itemV2 ? "查看" : "编辑"}</span>
+                      <span className="task-thumb-action__zh">{itemPage ? "Page" : itemV2 ? "Assets" : "素材"}</span>
+                      <span className="task-thumb-action__en">{itemPage ? "数据" : itemV2 ? "查看" : "编辑"}</span>
                     </button>
                     <button className="task-thumb-action" disabled={!actionsEnabled || !canvasReady} onClick={onOpenSvgEditor}>
                       <span className="task-thumb-action__zh">结果</span>
@@ -7322,7 +7375,7 @@ function TaskSelectionWorkspace({
                           <DownloadIcon />
                         </button>
                         <div className="task-download-options" role="menu" aria-label="下载格式">
-                          {svgArtifact ? (
+                          {itemPage ? (pageArtifact ? <a href={pageArtifact.url} download role="menuitem">Page JSON</a> : <span className="disabled" role="menuitem" aria-disabled="true">{artifactsLoading ? "加载中" : "Page JSON"}</span>) : svgArtifact ? (
                             <a href={svgArtifact.url} download role="menuitem">SVG</a>
                           ) : (
                             <span className="disabled" role="menuitem" aria-disabled="true">{artifactsLoading ? "加载中" : "SVG"}</span>
@@ -9709,14 +9762,14 @@ function ProgressView({ progress, caseDetail }: { progress: CaseProgress | null;
         </div>
       </section>
 
-      {hasSvgOk && !semanticFile?.exists && (
+      {currentCase.compatibility_mode !== "page" && hasSvgOk && !semanticFile?.exists && (
         <section className="progress-warning">
           <strong>SVG 阶段之前成功过，但当前最终 SVG 文件暂不可用。</strong>
           <span>可能是后续 SVG 尝试仍在运行，或输出目录已被重建。只有 `svg/semantic.svg` 再次生成后，SVG 画布才能显示结果。</span>
         </section>
       )}
 
-      <SvgStatusPanel caseDetail={currentDetail} stageRuns={stageRuns} />
+      {currentCase.compatibility_mode !== "page" && !latestArtifact(caseDetail.artifacts, "page_document") && <SvgStatusPanel caseDetail={currentDetail} stageRuns={stageRuns} />}
       <PptxExportStatusPanel exportProgress={progress?.pptx_export} />
 
       <section className="progress-grid">
@@ -9922,6 +9975,7 @@ function v2ElementProcessingClass(element: V2ElementPlan): string {
 }
 
 function caseHasLegacyArtifacts(detail: CaseDetail): boolean {
+  if (detail.case.compatibility_mode === "page" || latestArtifact(detail.artifacts, "page_document")) return false;
   if (detail.case.compatibility_mode === "legacy_readonly") return true;
   const legacyLabels = new Set(["asset_draft", "approved_asset_plan", "asset_manifest", "semantic_svg", "rendered_png", "pptx"]);
   return detail.artifacts.some((artifact) => legacyLabels.has(artifact.label));
@@ -9972,6 +10026,11 @@ function humanize(value: string): string {
     input: "Input",
     sam_parse: "SAM Parse",
     ocr_parse: "OCR Parse",
+    page_fuse: "Page Fuse",
+    page_refine: "Page Refine",
+    page_compose: "Page Compose",
+    compose_page: "组合原生页面",
+    pptx_export: "导出 PPTX",
     page_spec_fuse: "PageSpec Fuse",
     page_spec_refine: "PageSpec Refine",
     asset_prepare: "Asset Prepare",
@@ -10010,6 +10069,7 @@ function humanize(value: string): string {
     unsupported: "暂不支持",
     analysis_running: "分析中",
     svg_running: "SVG生成中",
+    page_running: "页面构建中",
     element_candidates: "候选框",
     element_plans: "元素计划",
     element_analysis: "Agent 分析",
@@ -10129,7 +10189,7 @@ function isCasePausedAtWorkflowBreakpoint(item: Pick<CaseRecord, "status" | "sta
 }
 
 function isTerminableCase(item: Pick<CaseRecord, "status">): boolean {
-  return item.status === "queued" || item.status === "analysis_running" || item.status === "svg_running";
+  return item.status === "queued" || item.status === "analysis_running" || (item.status === "svg_running" || item.status === "page_running");
 }
 
 function loadImageGenConnectionSettings(): ImageGenConnectionSettings {
@@ -10737,17 +10797,17 @@ function hasNewFailedExportRun(detail: CaseDetail, previousExportRunCount: numbe
   return exportRuns.length > previousExportRunCount && exportRuns[exportRuns.length - 1]?.status === "failed";
 }
 
-function caseHasSemanticSvg(detail: CaseDetail | null): boolean {
-  return Boolean(detail && latestArtifact(detail.artifacts, "semantic_svg"));
+function caseHasEditableResult(detail: CaseDetail | null): boolean {
+  return Boolean(detail && (latestArtifact(detail.artifacts, "semantic_svg") || latestArtifact(detail.artifacts, "page_document")));
 }
 
 function caseCanOpenCanvas(detail: CaseDetail | null, progress: CaseProgress | null): boolean {
-  return Boolean(detail && detail.case.status === "completed" && caseHasSemanticSvg(detail) && !isCaseActivelyRunning(detail, progress));
+  return Boolean(detail && detail.case.status === "completed" && caseHasEditableResult(detail) && !isCaseActivelyRunning(detail, progress));
 }
 
 function isCaseActivelyRunning(detail: CaseDetail | null, progress: CaseProgress | null): boolean {
   const status = progress?.case.status || detail?.case.status || "";
-  return status === "queued" || status === "analysis_running" || status === "svg_running" || mergedStageRuns(progress?.stage_runs, detail?.stage_runs).some((stage) => stage.status === "running");
+  return status === "queued" || status === "analysis_running" || (status === "svg_running" || status === "page_running") || mergedStageRuns(progress?.stage_runs, detail?.stage_runs).some((stage) => stage.status === "running");
 }
 
 function retryStageForCase(item: Pick<CaseRecord, "phase" | "stage" | "stale_from_stage">): WorkbenchRerunStage {

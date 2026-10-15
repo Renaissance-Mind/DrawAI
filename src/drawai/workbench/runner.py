@@ -20,6 +20,17 @@ from drawai.artifacts import DrawAiArtifactPaths, prepare_artifact_paths, write_
 from drawai.asset_manifest_utils import extend_asset_manifest_for_svg_export
 from drawai.config import load_drawai_config
 from drawai.ocr_provider import clamp_ocr_boxes_to_canvas
+from drawai.presentation_page import (
+    PAGE_FORMAT,
+    PAGE_PROCESSING_TYPES,
+    page_from_candidates,
+    fuse_page_documents,
+    load_page_document,
+    save_page_document,
+    copy_document_bundle,
+    materialize_page_assets,
+    export_page_document,
+)
 from drawai.page_spec import (
     fuse_page_specs,
     load_page_spec,
@@ -85,6 +96,7 @@ RerunStage = Literal[
     "process_assets",
     "compose",
     "compose_svg",
+    "compose_page",
     "package_run",
 ]
 
@@ -105,6 +117,8 @@ STAGE_RESOURCES = {
 }
 
 WORKFLOW_DELIVERABLE_ARTIFACTS = {
+    PAGE_FORMAT: ("page_document", "application/json"),
+    "page": ("page_document", "application/json"),
     "drawai.semantic_svg.v1": ("semantic_svg", "image/svg+xml"),
     "semantic_svg": ("semantic_svg", "image/svg+xml"),
     "drawai.pptx.v1": ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
@@ -388,7 +402,7 @@ class WorkbenchRunner:
         interrupted_batches: set[str] = set()
         for case in self.store.list_cases():
             message = "Workbench restarted while this case was running; previous job was interrupted."
-            case_was_running = case.status in {"analysis_running", "svg_running"}
+            case_was_running = case.status in {"analysis_running", "svg_running", "page_running"}
             if case_was_running:
                 self.store.update_case_status(
                     case.case_id,
@@ -454,7 +468,31 @@ class WorkbenchRunner:
             batch = self.store.get_batch(case.batch_id)
             settings_snapshot = self._case_settings_snapshot(case)
             agent_settings = settings_snapshot.agent_settings
-            template = load_workflow_template_by_id(self.store.workspace, batch.workflow_template_id)
+            template = load_workflow_template_by_id(
+                self.store.workspace, batch.workflow_template_id
+            )
+            if template.defaults.get("page_format") == PAGE_FORMAT:
+                aliases = {
+                    "page_spec_fuse": "page_fuse",
+                    "page_spec_refine": "page_refine",
+                    "svg_compose": "page_compose",
+                    "svg_to_ppt": "pptx_export",
+                }
+                node_ids = {node.node_id for node in template.nodes}
+                if rerun_from_node_id not in node_ids:
+                    rerun_from_node_id = aliases.get(
+                        rerun_from_node_id, rerun_from_node_id
+                    )
+                if (
+                    rerun_from_node_id
+                    and not (Path(case.run_root) / "page.document.json").is_file()
+                ):
+                    rerun_from_node_id = ""
+                breakpoint = _workflow_breakpoint_node_id(case.run_root)
+                if breakpoint not in node_ids and aliases.get(breakpoint) in node_ids:
+                    _write_workflow_breakpoint_node_id(
+                        case.run_root, aliases[breakpoint]
+                    )
             template = _workflow_template_with_agent_settings(
                 template,
                 agent_settings,
@@ -689,9 +727,19 @@ class WorkbenchRunner:
             stage_state_lock=stage_state_lock,
         )
         paths = prepare_artifact_paths(case.run_root)
-        output_path = _copy_workflow_json(paths.run_package_json, context.output_dir / "elements.json")
+        output_path = _copy_workflow_json(
+            paths.run_package_json, context.output_dir / "elements.json"
+        )
         self._raise_if_case_canceled(case.case_id)
-        return (_workflow_output(context, "elements", output_path, "element_plans", "drawai.element_plans.v1"),)
+        return (
+            _workflow_output(
+                context,
+                "elements",
+                output_path,
+                "element_plans",
+                "drawai.element_plans.v1",
+            ),
+        )
 
     def _run_workflow_agent_node(
         self,
@@ -704,29 +752,75 @@ class WorkbenchRunner:
     ) -> tuple[Mapping[str, Any], ...]:
         self._raise_if_case_canceled(case.case_id)
         preset_id = str(context.node.config.get("preset_id") or "custom_agent")
+        if preset_id in {"page_refine", "page_compose"}:
+            self.store.update_case_status(
+                case.case_id,
+                status="page_running",
+                phase="reconstruction",
+                stage=context.node.node_id,
+            )
         node_config = {**dict(context.node.config), "node_id": context.node.node_id}
         use_workbench_settings = bool(
             node_config.pop(_WORKBENCH_AGENT_SETTINGS_APPLIED, False)
         ) or _uses_workbench_default_agent_settings(node_config)
         if use_workbench_settings:
-            node_config = apply_workbench_agent_settings_to_node_config(node_config, agent_settings)
-        tool_command_prefix = resolve_drawai_tool_command_prefix(_repo_root(), cwd=context.run_root)
+            node_config = apply_workbench_agent_settings_to_node_config(
+                node_config, agent_settings
+            )
+        tool_command_prefix = resolve_drawai_tool_command_prefix(
+            _repo_root(), cwd=context.run_root
+        )
+        runtime_context = {
+            "workflow_run_root": context.run_root,
+            "node_workdir": context.record.workdir,
+            "agent_cwd": context.run_root,
+            "repo_root": _repo_root(),
+            "attempt_id": context.record.attempt_id,
+            "drawai_tool_command_prefix": tool_command_prefix,
+        }
+        preset = agent_preset_by_id(preset_id)
         prompt = render_agent_prompt(
-            agent_preset_by_id(preset_id),
+            preset,
             inputs=inputs,
             node_config=node_config,
-            runtime_context={
-                "workflow_run_root": context.run_root,
-                "node_workdir": context.record.workdir,
-                "agent_cwd": context.run_root,
-                "repo_root": _repo_root(),
-                "attempt_id": context.record.attempt_id,
-                "drawai_tool_command_prefix": tool_command_prefix,
-            },
+            runtime_context=runtime_context,
         )
-        runtime_options = workbench_agent_runtime_options(agent_settings) if use_workbench_settings else {}
+        if preset_id in {"page_refine", "page_compose"}:
+            source_page = _optional_input_path_by_type(
+                case.run_root, inputs, "page", format_id=PAGE_FORMAT
+            )
+            page_output = next(
+                (item for item in prompt.outputs if item["format_id"] == PAGE_FORMAT),
+                None,
+            )
+            if source_page is not None and page_output is not None:
+                # Stage a portable input beside the output so relative assets remain valid.
+                # The final declaration stays absent until the Agent actually writes it.
+                staged = context.record.workdir / str(page_output["path"])
+                staged = staged.with_name("input.page.document.json")
+                copy_document_bundle(source_page, staged)
+                prepared_inputs = tuple(
+                    {**item, "path": staged.relative_to(context.run_root).as_posix()}
+                    if item.get("format_id") == PAGE_FORMAT
+                    or item.get("type") == "page"
+                    else item
+                    for item in inputs
+                )
+                prompt = render_agent_prompt(
+                    preset,
+                    inputs=prepared_inputs,
+                    node_config=node_config,
+                    runtime_context=runtime_context,
+                )
+        runtime_options = (
+            workbench_agent_runtime_options(agent_settings)
+            if use_workbench_settings
+            else {}
+        )
         if runtime_options:
-            prompt = replace(prompt, options={**dict(prompt.options), **runtime_options})
+            prompt = replace(
+                prompt, options={**dict(prompt.options), **runtime_options}
+            )
         runtime_config = (
             _workflow_model_runtime_config(case, node_config, prompt.provider_id)
             if prompt.provider_id == DRAWAI_TOOL_AGENT_PROVIDER
@@ -765,6 +859,9 @@ class WorkbenchRunner:
                     exit_code=result.exit_code,
                 )
             )
+        for output in outputs:
+            if output["format_id"] == PAGE_FORMAT:
+                copy_document_bundle(Path(case.run_root) / output["path"], Path(case.run_root) / "page.document.json")
         return tuple(outputs)
 
     def _run_workflow_processor_node(
@@ -780,6 +877,9 @@ class WorkbenchRunner:
         self._raise_if_case_canceled(case.case_id)
         processor_id = str(context.node.config.get("processor_id") or "")
         paths = prepare_artifact_paths(case.run_root)
+        if any(PAGE_FORMAT in port.formats for port in context.node.outputs):
+            return self._run_native_page_processor(case, context, inputs, stage_state, stage_state_lock,
+                                                   settings_snapshot=settings_snapshot)
         if processor_id == "sam_parse":
             self._ensure_workflow_stage(
                 case,
@@ -787,7 +887,7 @@ class WorkbenchRunner:
                 stage_state,
                 stage_state_lock=stage_state_lock,
             )
-            page_spec = self._run_sam_parse_page_spec(case)
+            page_spec = self._run_sam_parse_page(case)
             output_path = write_page_spec(context.output_dir / "sam_page_spec.json", page_spec)
             return (_workflow_output(context, "sam_page_spec", output_path, "page_spec", "drawai.page_spec.v1"),)
         if processor_id == "ocr_parse":
@@ -797,7 +897,7 @@ class WorkbenchRunner:
                 stage_state,
                 stage_state_lock=stage_state_lock,
             )
-            page_spec = self._run_ocr_parse_page_spec(case)
+            page_spec = self._run_ocr_parse_page(case)
             output_path = write_page_spec(context.output_dir / "ocr_page_spec.json", page_spec)
             return (_workflow_output(context, "ocr_page_spec", output_path, "page_spec", "drawai.page_spec.v1"),)
         if processor_id == "page_spec_fuse":
@@ -935,10 +1035,108 @@ class WorkbenchRunner:
                 paths.run_package_json,
                 context.output_dir / "asset_packages.json",
             )
-            return (_workflow_output(context, "asset_packages", output_path, "asset_packages", "drawai.asset_packages.v1"),)
-        raise ValueError(f"unsupported processor node: {processor_id or context.node.node_id}")
+            return (
+                _workflow_output(
+                    context,
+                    "asset_packages",
+                    output_path,
+                    "asset_packages",
+                    "drawai.asset_packages.v1",
+                ),
+            )
+        raise ValueError(
+            f"unsupported processor node: {processor_id or context.node.node_id}"
+        )
 
-    def _run_sam_parse_page_spec(self, case: CaseRecord) -> dict[str, Any]:
+    def _run_native_page_processor(
+        self,
+        case,
+        context,
+        inputs,
+        stage_state,
+        stage_state_lock,
+        *,
+        settings_snapshot=None,
+    ):
+        processor_id = str(context.node.config.get("processor_id") or "")
+        self.store.update_case_status(
+            case.case_id,
+            status="page_running"
+            if processor_id == "asset_prepare"
+            else "analysis_running",
+            phase="reconstruction" if processor_id == "asset_prepare" else "analysis",
+            stage=context.node.node_id,
+        )
+        output_path = context.output_dir / "page.document.json"
+        if processor_id in {"sam_parse", "ocr_parse", "page_seed"}:
+            self._ensure_workflow_stage(
+                case, "prepare", stage_state, stage_state_lock=stage_state_lock
+            )
+            if processor_id == "sam_parse":
+                document = self._run_sam_parse_page(case, native=True)
+            elif processor_id == "ocr_parse":
+                document = self._run_ocr_parse_page(case, native=True)
+            else:
+                paths = prepare_artifact_paths(case.run_root)
+                document = page_from_candidates(
+                    (),
+                    page_id=case.case_id,
+                    source_image=str(paths.figure_image),
+                    canvas=_source_metadata_canvas(paths),
+                    producer="page_seed",
+                )
+            save_page_document(document, output_path)
+        elif processor_id == "page_fuse":
+            documents = [
+                load_page_document(path)
+                for path in _input_paths_by_type(
+                    case.run_root, inputs, "page", format_id=PAGE_FORMAT
+                )
+            ]
+            save_page_document(fuse_page_documents(documents), output_path)
+        elif processor_id == "asset_prepare":
+            source = _input_path_by_type(
+                case.run_root, inputs, "page", format_id=PAGE_FORMAT
+            )
+            image = _input_path_by_type(
+                case.run_root, inputs, "image", format_id="drawai.image.v1"
+            )
+            cfg = load_drawai_config(case.config_path, validate_input_exists=False)
+            rmbg = cfg.asset_materialization.rmbg
+            snapshot = settings_snapshot or self._case_settings_snapshot(case)
+            providers = asset_prepare_image_providers_from_settings(
+                snapshot.processor_settings, api_presets=snapshot.api_presets
+            )
+            materialize_page_assets(
+                source,
+                output_path,
+                source_image_path=image,
+                rmbg_config=rmbg,
+                rmbg_client=RemoteRmbgClient(rmbg.base_url) if rmbg.enabled else None,
+                image_generate=providers.get("image_generate"),
+                image_edit=providers.get("image_edit"),
+                allowed_processing_types=[
+                    item
+                    for item in resolved_processor_operation_config_from_settings(
+                        snapshot.processor_settings, api_presets=snapshot.api_presets
+                    )["page_spec_processing_types"]
+                    if item
+                    in {
+                        "no_process",
+                        "crop",
+                        "crop_nobg",
+                        "image_generate",
+                        "image_edit",
+                    }
+                ],
+            )
+        else:
+            raise ValueError(f"Unsupported native Page processor: {processor_id}")
+        if processor_id not in {"sam_parse", "ocr_parse"}:
+            copy_document_bundle(output_path, Path(case.run_root) / "page.document.json")
+        return (_workflow_output(context, "page", output_path, "page", PAGE_FORMAT),)
+
+    def _run_sam_parse_page(self, case: CaseRecord, *, native: bool = False) -> dict[str, Any]:
         self._raise_if_case_canceled(case.case_id)
         paths = prepare_artifact_paths(case.run_root)
         if self.stage_executor is not None:
@@ -949,7 +1147,7 @@ class WorkbenchRunner:
             raw_candidates = payload.get("candidates")
             if not isinstance(raw_candidates, list):
                 raise ValueError("sam_parse fixture must write sam3_candidates.json with candidates")
-            return page_spec_from_candidates(
+            return (page_from_candidates if native else page_spec_from_candidates)(
                 raw_candidates,
                 page_id=case.case_id,
                 source_image=str(paths.figure_image),
@@ -982,7 +1180,7 @@ class WorkbenchRunner:
             paths.v2_parser_outputs_dir / "sam3_candidates.json",
             {"schema": "drawai.v2.parser_outputs.v1", "candidates": [candidate.to_dict() for candidate in candidates]},
         )
-        return page_spec_from_candidates(
+        return (page_from_candidates if native else page_spec_from_candidates)(
             candidates,
             page_id=case.case_id,
             source_image=str(paths.figure_image),
@@ -990,7 +1188,7 @@ class WorkbenchRunner:
             producer="sam_parse",
         )
 
-    def _run_ocr_parse_page_spec(self, case: CaseRecord) -> dict[str, Any]:
+    def _run_ocr_parse_page(self, case: CaseRecord, *, native: bool = False) -> dict[str, Any]:
         self._raise_if_case_canceled(case.case_id)
         paths = prepare_artifact_paths(case.run_root)
         if self.stage_executor is not None:
@@ -1001,7 +1199,7 @@ class WorkbenchRunner:
             raw_candidates = payload.get("candidates")
             if not isinstance(raw_candidates, list):
                 raise ValueError("ocr_parse fixture must write ocr_candidates.json with candidates")
-            return page_spec_from_candidates(
+            return (page_from_candidates if native else page_spec_from_candidates)(
                 raw_candidates,
                 page_id=case.case_id,
                 source_image=str(paths.figure_image),
@@ -1031,7 +1229,7 @@ class WorkbenchRunner:
             paths.v2_parser_outputs_dir / "ocr_candidates.json",
             {"schema": "drawai.v2.parser_outputs.v1", "candidates": [candidate.to_dict() for candidate in candidates]},
         )
-        return page_spec_from_candidates(
+        return (page_from_candidates if native else page_spec_from_candidates)(
             candidates,
             page_id=case.case_id,
             source_image=str(paths.figure_image),
@@ -1050,6 +1248,9 @@ class WorkbenchRunner:
         self._raise_if_case_canceled(case.case_id)
         source = _first_input_path(case.run_root, inputs)
         input_type = str(inputs[0].get("type") or "") if inputs else ""
+        if input_type == "page":
+            output_path = copy_document_bundle(source, context.output_dir / "page.document.json")
+            return (_workflow_output(context, "page", output_path, "page", PAGE_FORMAT),)
         if input_type == "page_spec":
             output_path = copy_page_spec_bundle(source, context.output_dir)
             return (_workflow_output(context, "page_spec", output_path, "page_spec", "drawai.page_spec.v1"),)
@@ -1069,8 +1270,49 @@ class WorkbenchRunner:
     ) -> tuple[Mapping[str, Any], ...]:
         self._raise_if_case_canceled(case.case_id)
         exporter_id = str(context.node.config.get("exporter_id") or "")
+        if exporter_id == "page_to_pptx":
+            self.store.update_case_status(
+                case.case_id,
+                status="page_running",
+                phase="reconstruction",
+                stage=context.node.node_id,
+            )
+            source = _input_path_by_type(
+                case.run_root, inputs, "page", format_id=PAGE_FORMAT
+            )
+            output_path = context.output_dir / "slide_deck.pptx"
+            report = export_page_document(
+                source, output_path, preview_dir=context.output_dir / "preview"
+            )
+            write_json(context.output_dir / "export_report.json", report)
+            _copy_workflow_file(
+                output_path, Path(case.run_root) / "exports" / "slide_deck.pptx"
+            )
+            copy_document_bundle(source, Path(case.run_root) / "page.document.json")
+            write_json(
+                Path(case.run_root) / "reports" / "pptx_export_report.json", report
+            )
+            preview = context.output_dir / "preview" / "slide-1.png"
+            if preview.is_file():
+                _copy_workflow_file(
+                    preview, Path(case.run_root) / "previews" / "page.png"
+                )
+            elif (Path(case.run_root) / "previews" / "page.png").is_file():
+                (Path(case.run_root) / "previews" / "page.png").unlink()
+            return (
+                _workflow_output(
+                    context,
+                    "pptx",
+                    output_path,
+                    "pptx",
+                    "drawai.pptx.v1",
+                    deliverable=True,
+                ),
+            )
         if exporter_id != "svg_to_ppt":
-            raise ValueError(f"unsupported export node: {exporter_id or context.node.node_id}")
+            raise ValueError(
+                f"unsupported export node: {exporter_id or context.node.node_id}"
+            )
         paths = prepare_artifact_paths(case.run_root)
         svg_source = _first_input_path(case.run_root, inputs)
         canonical_svg = paths.semantic_svg
@@ -1209,6 +1451,18 @@ class WorkbenchRunner:
         try:
             self._raise_if_case_canceled(case_id)
             case = self._refresh_case_runtime_config(case)
+            batch = self.store.get_batch(case.batch_id)
+            if batch.workflow_template_id:
+                template = load_workflow_template_by_id(self.store.workspace, batch.workflow_template_id)
+                if template.defaults.get("page_format") == PAGE_FORMAT and ((Path(case.run_root) / "nodes").is_dir() or (Path(case.run_root) / "page.document.json").is_file() or stage == "compose_page"):
+                    target = {"materialize": "asset_prepare", "process_assets": "asset_prepare", "refine_elements": "page_refine",
+                              "fuse_elements": "page_fuse", "svg": "page_compose", "compose": "page_compose",
+                              "compose_svg": "page_compose", "compose_page": "page_compose", "export": "pptx_export",
+                              "package_run": "pptx_export"}.get(stage, "")
+                    if not (Path(case.run_root) / "nodes" / "page_refine").is_dir():
+                        target = ""
+                    self._run_workflow_case(case_id, rerun_from_node_id=target)
+                    return
             canonical_stage = _canonical_rerun_stage(stage)
             if canonical_stage in {"analysis", "parse_elements", "fuse_elements", "refine_elements", "plan_assets"}:
                 self._invalidate_from(case_id, "plan_assets")
@@ -1370,6 +1624,10 @@ class WorkbenchRunner:
         root = Path(case.run_root)
         artifacts = (
             ("figure", "inputs/figure.png", "image/png"),
+            ("page_document", "page.document.json", "application/json"),
+            ("page_preview", "previews/page.png", "image/png"),
+            ("pptx", "exports/slide_deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            ("pptx_export_report", "reports/pptx_export_report.json", "application/json"),
             ("run_package", "drawai_package.json", "application/json"),
             ("fusion_trace", "trace/v2_fusion_trace.json", "application/json"),
             ("refine_trace", "trace/v2_refine_trace.json", "application/json"),
@@ -1471,7 +1729,7 @@ class WorkbenchRunner:
     def _refresh_batch_status(self, batch_id: str) -> None:
         cases = self.store.list_cases(batch_id)
         statuses = {case.status for case in cases}
-        if any(status in statuses for status in {"queued", "analysis_running", "svg_running"}):
+        if any(status in statuses for status in {"queued", "analysis_running", "svg_running", "page_running"}):
             self.store.update_batch_status(batch_id, "running")
         elif statuses == {"completed"}:
             self.store.update_batch_status(batch_id, "completed")
@@ -1623,15 +1881,33 @@ def _workflow_template_with_agent_settings(
 ) -> WorkflowTemplate:
     mode = execution_mode.strip().lower()
     if mode not in {"default", "agent"}:
-        raise ValueError(f"unsupported execution_mode: {execution_mode!r}. Expected one of: default, agent")
+        raise ValueError(
+            f"unsupported execution_mode: {execution_mode!r}. Expected one of: default, agent"
+        )
     nodes = []
     for node in template.nodes:
         if node.node_type != "agent":
             nodes.append(node)
             continue
         base_config = {**dict(node.config), "node_id": node.node_id}
-        if node.node_id == "page_spec_refine" and processor_operation_config:
+        if (
+            node.config.get("preset_id") in {"page_refine", "page_spec_refine"}
+            and processor_operation_config
+        ):
             base_config.update(processor_operation_config)
+            if node.config.get("preset_id") == "page_refine":
+                available = processor_operation_config.get("page_spec_processing_types", [])
+                selected = node.config.get("page_processing_types", PAGE_PROCESSING_TYPES)
+                base_config["page_processing_types"] = [item for item in selected if item in available and item in PAGE_PROCESSING_TYPES]
+                if not base_config["page_processing_types"]:
+                    raise ValueError(f"Page node {node.node_id} has no enabled processing operation")
+                base_config["page_processing_operations"] = (
+                    processor_operation_config.get(
+                        "page_spec_processing_operations", {}
+                    )
+                )
+                base_config.pop("page_spec_processing_types", None)
+                base_config.pop("page_spec_processing_operations", None)
         config = dict(base_config)
         if _uses_workbench_default_agent_settings(config):
             config = apply_workbench_agent_settings_to_node_config(config, settings)

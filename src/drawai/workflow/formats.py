@@ -91,6 +91,11 @@ def default_format_registry() -> dict[str, FormatSpec]:
                 "confidence, processing_intent, review_status, created_by_stage, and change_reason."
             ),
         ),
+        "presentation.document.v1": FormatSpec(
+            format_id="presentation.document.v1", label="Native Page", media_type="application/json",
+            artifact_type="page", validator=_validate_native_page,
+            description="Native single-page presentation document: pages[0].objects, properties and document assets. All geometry uses points (px * 0.75 at 96 DPI). Page/Object.metadata stores source evidence and processing {type, parameters}; assets paths are relative to the JSON file.",
+        ),
         "drawai.page_spec.v1": FormatSpec(
             format_id="drawai.page_spec.v1",
             label="Page Spec",
@@ -472,3 +477,13 @@ def _bbox4(value: Any, field_name: str) -> tuple[float, float, float, float]:
     if isinstance(value, str) or not isinstance(value, Sequence) or len(value) != 4:
         raise ValueError(f"{field_name} must contain four numbers")
     return tuple(float(item) for item in value)  # type: ignore[return-value]
+
+
+def _validate_native_page(path: Path) -> tuple[str, ...]:
+    from drawai.presentation_page import load_page_document, validate_document_assets
+    try:
+        document = load_page_document(path)
+        validate_document_assets(document, path.parent)
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        return (str(exc),)
+    return ()

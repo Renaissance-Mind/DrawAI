@@ -1,6 +1,6 @@
 # 文档 API
 
-`presentation.document.v1` 是创建和编辑共同使用的完整文档模型。一个文档有 `pages`，每页有 `objects`，对象的 `properties` 保存属性。分组使用 `children`，素材使用 `assets`。长度、字号和线宽为 pt；自定义路径的点使用该路径的局部视口坐标。
+`presentation.document.v1` 是创建和编辑共同使用的完整文档模型。一个文档有 `pages`，每页有 `objects`，对象的 `properties` 保存属性。分组使用 `children`，素材使用 `assets`。长度、字号和线宽为 pt；自定义路径的点使用该路径的局部视口坐标。Page 与 Object 的可选 `metadata` 保存来源、解析证据和处理指令，与原生 `properties` 分开。Workbench 的约定见 [原生 Page 流程](workbench-pages.md)。
 
 Python API 的准备方式如下。`SKILL_DIR` 从环境变量取得；命令示例中的变量已在 [入口](../SKILL.md) 设置。把下面的代码保存到任务目录的 `.py` 文件即可运行：
 

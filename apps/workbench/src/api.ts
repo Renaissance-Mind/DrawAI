@@ -41,6 +41,7 @@ export type WorkbenchRerunStage =
   | "process_assets"
   | "compose"
   | "compose_svg"
+  | "compose_page"
   | "export"
   | "package_run";
 
@@ -414,4 +415,18 @@ export function listSlideTemplateCards(): Promise<SlideTemplateCardsResponse> {
 
 export function listSlideTemplateGallery(): Promise<SlideTemplateGalleryResponse> {
   return requestJson<SlideTemplateGalleryResponse>("/api/slide-template-gallery");
+}
+
+export interface PageDocumentResponse {
+  document: Record<string, unknown>;
+  preview_url: string;
+  preview_status: string;
+  source_url: string;
+  pptx_url: string;
+}
+export function getPageDocument(caseId: string): Promise<PageDocumentResponse> {
+  return requestJson(`/api/cases/${caseId}/page-document`);
+}
+export function savePageDocument(caseId: string, document: Record<string, unknown>): Promise<PageDocumentResponse> {
+  return requestJson(`/api/cases/${caseId}/page-document`, { method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify(document) });
 }

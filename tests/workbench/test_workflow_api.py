@@ -1398,10 +1398,10 @@ def test_submitted_case_keeps_agent_and_processor_settings_snapshot(
     progress_response = client.get(f"/api/cases/{case.case_id}/progress")
     assert progress_response.status_code == 200
     nodes = {item["node_id"]: item for item in progress_response.json()["workflow_nodes"]}
-    assert nodes["page_spec_refine"]["provider_id"] == "kimi_cli"
-    assert nodes["page_spec_refine"]["provider_label"] == "Kimi CLI"
-    assert nodes["page_spec_refine"]["model"] == "kimi-code/kimi-for-coding"
-    assert nodes["page_spec_refine"]["processor_types"] == [
+    assert nodes["page_refine"]["provider_id"] == "kimi_cli"
+    assert nodes["page_refine"]["provider_label"] == "Kimi CLI"
+    assert nodes["page_refine"]["model"] == "kimi-code/kimi-for-coding"
+    assert nodes["page_refine"]["processor_types"] == [
         "no_process",
         "crop",
         "crop_nobg",
@@ -1578,14 +1578,14 @@ def test_workbench_agent_mode_keeps_default_agent_nodes(tmp_path: Path) -> None:
 
     original_nodes = {node.node_id: node for node in template.nodes}
     effective_nodes = {node.node_id: node for node in effective.nodes}
-    assert original_nodes["page_spec_refine"].node_type == "agent"
-    assert original_nodes["svg_compose"].node_type == "agent"
-    assert effective_nodes["page_spec_refine"].node_type == "agent"
-    assert effective_nodes["svg_compose"].node_type == "agent"
-    assert effective_nodes["page_spec_refine"].config["provider_id"] == "kimi_cli"
-    assert effective_nodes["svg_compose"].config["provider_id"] == "kimi_cli"
-    assert effective_nodes["page_spec_refine"].config["reasoning_effort"] == "medium"
-    assert effective_nodes["svg_compose"].config["timeout_seconds"] == 900
+    assert original_nodes["page_refine"].node_type == "agent"
+    assert original_nodes["page_compose"].node_type == "agent"
+    assert effective_nodes["page_refine"].node_type == "agent"
+    assert effective_nodes["page_compose"].node_type == "agent"
+    assert effective_nodes["page_refine"].config["provider_id"] == "kimi_cli"
+    assert effective_nodes["page_compose"].config["provider_id"] == "kimi_cli"
+    assert effective_nodes["page_refine"].config["reasoning_effort"] == "medium"
+    assert effective_nodes["page_compose"].config["timeout_seconds"] == 900
 
 
 def test_workbench_agent_mode_projects_claude_sdk_preset_into_agent_nodes(
@@ -1609,7 +1609,7 @@ def test_workbench_agent_mode_projects_claude_sdk_preset_into_agent_nodes(
     )
 
     nodes = {node.node_id: node for node in effective.nodes}
-    for node_id in ("page_spec_refine", "svg_compose"):
+    for node_id in ("page_refine", "page_compose"):
         config = nodes[node_id].config
         assert config["provider_id"] == "claude_agent_sdk"
         assert config["api_preset_id"] == "xiaomi_claude_code"
@@ -1645,9 +1645,9 @@ def test_workbench_default_mode_preserves_dag_prompt_node_types(tmp_path: Path) 
     )
 
     effective_nodes = {node.node_id: node for node in effective.nodes}
-    assert effective_nodes["page_spec_refine"].node_type == "agent"
-    assert effective_nodes["svg_compose"].node_type == "agent"
-    assert effective_nodes["page_spec_refine"].config["provider_id"] == "kimi_cli"
+    assert effective_nodes["page_refine"].node_type == "agent"
+    assert effective_nodes["page_compose"].node_type == "agent"
+    assert effective_nodes["page_refine"].config["provider_id"] == "kimi_cli"
 
 
 def test_workbench_workflow_template_injects_processor_operation_config(tmp_path: Path) -> None:
@@ -1668,9 +1668,9 @@ def test_workbench_workflow_template_injects_processor_operation_config(tmp_path
         },
     )
 
-    node = {item.node_id: item for item in effective.nodes}["page_spec_refine"]
-    assert node.config["page_spec_processing_types"] == ["no_process", "image_edit"]
-    assert node.config["page_spec_processing_operations"]["image_edit"]["meaning"] == "Workspace image edit meaning."
+    node = {item.node_id: item for item in effective.nodes}["page_refine"]
+    assert node.config["page_processing_types"] == ["no_process", "image_edit"]
+    assert node.config["page_processing_operations"]["image_edit"]["meaning"] == "Workspace image edit meaning."
 
 
 def test_case_progress_exposes_effective_workflow_node_runtime_metadata(tmp_path: Path) -> None:
@@ -1735,7 +1735,7 @@ def test_case_progress_exposes_effective_workflow_node_runtime_metadata(tmp_path
     )
     _write_workflow_node_run_fixture(
         Path(case.run_root),
-        "page_spec_refine",
+        "page_refine",
         output_type="element_plans",
         format_id="drawai.element_plans.v1",
         output_payload={"elements": []},
@@ -1749,15 +1749,15 @@ def test_case_progress_exposes_effective_workflow_node_runtime_metadata(tmp_path
     assert response.status_code == 200
     payload = response.json()
     runs = {item["node_id"]: item for item in payload["workflow_node_runs"]}
-    assert runs["page_spec_refine"]["provider_id"] == "kimi_acp"
-    assert runs["page_spec_refine"]["provider_label"] == "Kimi ACP"
-    assert runs["page_spec_refine"]["resource_id"] == "agent_provider:kimi_acp"
+    assert runs["page_refine"]["provider_id"] == "kimi_acp"
+    assert runs["page_refine"]["provider_label"] == "Kimi ACP"
+    assert runs["page_refine"]["resource_id"] == "agent_provider:kimi_acp"
     nodes = {item["node_id"]: item for item in payload["workflow_nodes"]}
-    assert nodes["page_spec_refine"]["provider_id"] == "hermes_acp"
-    assert nodes["page_spec_refine"]["provider_label"] == "Hermes ACP"
-    assert nodes["page_spec_refine"]["model"] == "hermes-model"
-    assert nodes["page_spec_refine"]["api_presets"] == []
-    assert nodes["page_spec_refine"]["processor_types"] == [
+    assert nodes["page_refine"]["provider_id"] == "hermes_acp"
+    assert nodes["page_refine"]["provider_label"] == "Hermes ACP"
+    assert nodes["page_refine"]["model"] == "hermes-model"
+    assert nodes["page_refine"]["api_presets"] == []
+    assert nodes["page_refine"]["processor_types"] == [
         "no_process",
         "crop",
         "crop_nobg",
@@ -1932,7 +1932,7 @@ def test_workflow_export_node_uses_canonical_svg_dir_for_page_spec_assets(tmp_pa
         + "\n",
         encoding="utf-8",
     )
-    svg_dir = run_root / "nodes" / "svg_compose" / "runs" / "001" / "output"
+    svg_dir = run_root / "nodes" / "page_compose" / "runs" / "001" / "output"
     svg_dir.mkdir(parents=True)
     svg_path = svg_dir / "semantic.svg"
     svg_path.write_text(

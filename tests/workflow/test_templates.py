@@ -38,8 +38,8 @@ def test_builtin_simple_template_keeps_the_default_downstream_flow() -> None:
     assert template.name == "Simple"
     assert validate_workflow_template(template).ok
     assert {"sam_parse", "ocr_parse"}.isdisjoint(nodes)
-    assert nodes["page_spec_fuse"].config["processor_id"] == "page_spec_seed"
-    assert {"page_spec_refine", "asset_prepare", "svg_compose", "svg_to_ppt"} <= nodes.keys()
+    assert nodes["page_fuse"].config["processor_id"] == "page_seed"
+    assert {"page_refine", "asset_prepare", "page_compose", "pptx_export"} <= nodes.keys()
 
     internal_payload = template.to_dict()
     internal_payload.pop("template_id")
@@ -70,18 +70,18 @@ def test_builtin_image_to_pptx_zh_template_reuses_default_flow_with_chinese_agen
     default_nodes = {node.node_id: node for node in default_template.nodes}
     zh_nodes = {node.node_id: node for node in zh_template.nodes}
     for node_id in zh_nodes:
-        if node_id in {"page_spec_refine", "svg_compose"}:
+        if node_id in {"page_refine", "page_compose"}:
             continue
         assert zh_nodes[node_id].to_dict() == default_nodes[node_id].to_dict()
 
-    page_refine_task = zh_nodes["page_spec_refine"].config["task"]
-    svg_compose_task = zh_nodes["svg_compose"].config["task"]
+    page_refine_task = zh_nodes["page_refine"].config["task"]
+    svg_compose_task = zh_nodes["page_compose"].config["task"]
 
-    assert "DrawAI PageSpec 精修任务" in page_refine_task
+    assert "DrawAI 原生 Page 精修任务" in page_refine_task
     assert "## Available Processing Operations" in page_refine_task
     assert "DrawAI PageSpec refinement task" not in page_refine_task
-    assert "你需要完成位图矢量化任务。" in svg_compose_task
-    assert "ELEMENT_RENDERERS" in svg_compose_task
+    assert "DrawAI 原生 Page 组合任务" in svg_compose_task
+    assert "picture.asset_ref" in svg_compose_task
     assert "IMAGE VECTORIZATION TASK" not in svg_compose_task
     assert validate_workflow_template(zh_template).ok
 
@@ -94,11 +94,11 @@ def test_default_template_contains_pagespec_dag_nodes() -> None:
         "input",
         "sam_parse",
         "ocr_parse",
-        "page_spec_fuse",
-        "page_spec_refine",
+        "page_fuse",
+        "page_refine",
         "asset_prepare",
-        "svg_compose",
-        "svg_to_ppt",
+        "page_compose",
+        "pptx_export",
         "output",
     }
 
@@ -107,11 +107,11 @@ def test_builtin_processor_test_template_uses_asset_prepare_without_svg_compose(
     template = load_workflow_template_by_id(".", "processor_test_page_spec_assets")
     nodes = {node.node_id: node for node in template.nodes}
 
-    assert "page_spec_refine" in nodes
+    assert "page_refine" in nodes
     assert "asset_prepare" in nodes
-    assert "svg_compose" not in nodes
-    assert "svg_to_ppt" not in nodes
-    assert nodes["page_spec_refine"].config["page_spec_processing_types"] == [
+    assert "page_compose" not in nodes
+    assert "pptx_export" not in nodes
+    assert nodes["page_refine"].config["page_processing_types"] == [
         "no_process",
         "crop",
         "crop_nobg",
@@ -148,36 +148,37 @@ def test_default_template_uses_pagespec_processor_formats() -> None:
 
     assert nodes["sam_parse"].node_type == "processor"
     assert nodes["sam_parse"].config["processor_id"] == "sam_parse"
-    assert nodes["sam_parse"].outputs[0].types == ("page_spec",)
-    assert nodes["sam_parse"].outputs[0].formats == ("drawai.page_spec.v1",)
-    assert nodes["ocr_parse"].outputs[0].types == ("page_spec",)
-    assert nodes["ocr_parse"].outputs[0].formats == ("drawai.page_spec.v1",)
-    assert nodes["page_spec_fuse"].inputs[0].formats == ("drawai.page_spec.v1",)
-    assert nodes["page_spec_fuse"].outputs[0].formats == ("drawai.page_spec.v1",)
-    assert nodes["page_spec_refine"].node_type == "agent"
-    assert nodes["page_spec_refine"].inputs[1].formats == ("drawai.page_spec.v1",)
-    assert nodes["page_spec_refine"].outputs[0].formats == ("drawai.page_spec.v1",)
-    assert nodes["page_spec_refine"].config["page_spec_processing_types"] == [
+    assert nodes["sam_parse"].outputs[0].types == ("page",)
+    assert nodes["sam_parse"].outputs[0].formats == ("presentation.document.v1",)
+    assert nodes["ocr_parse"].outputs[0].types == ("page",)
+    assert nodes["ocr_parse"].outputs[0].formats == ("presentation.document.v1",)
+    assert nodes["page_fuse"].inputs[0].formats == ("presentation.document.v1",)
+    assert nodes["page_fuse"].outputs[0].formats == ("presentation.document.v1",)
+    assert nodes["page_refine"].node_type == "agent"
+    assert nodes["page_refine"].inputs[1].formats == ("presentation.document.v1",)
+    assert nodes["page_refine"].outputs[0].formats == ("presentation.document.v1",)
+    assert nodes["page_refine"].config["page_processing_types"] == [
         "no_process",
         "crop",
         "crop_nobg",
+        "image_generate",
         "image_edit",
     ]
-    assert nodes["asset_prepare"].inputs[1].types == ("page_spec",)
-    assert nodes["asset_prepare"].outputs[0].types == ("page_spec",)
-    assert nodes["svg_compose"].node_type == "agent"
-    assert nodes["svg_compose"].inputs[1].types == ("page_spec",)
-    assert nodes["svg_compose"].outputs[0].formats == ("drawai.semantic_svg.v1",)
-    assert nodes["svg_compose"].outputs[0].description.startswith("deliverable;")
-    assert "Materialized PageSpec" in nodes["svg_compose"].inputs[1].description
-    assert "crop_nobg" in nodes["page_spec_refine"].inputs[0].description
+    assert nodes["asset_prepare"].inputs[1].types == ("page",)
+    assert nodes["asset_prepare"].outputs[0].types == ("page",)
+    assert nodes["page_compose"].node_type == "agent"
+    assert nodes["page_compose"].inputs[1].types == ("page",)
+    assert nodes["page_compose"].outputs[0].formats == ("presentation.document.v1",)
+    assert nodes["page_compose"].outputs[0].description.startswith("deliverable;")
+    assert "Single native Page" in nodes["page_compose"].inputs[1].description
+    assert nodes["page_refine"].inputs[0].types == ("image",)
 
 
 def test_default_template_agent_nodes_follow_workbench_runtime_by_default() -> None:
     template = default_drawai_workflow_template()
     nodes = {node.node_id: node for node in template.nodes}
 
-    for node_id in ("page_spec_refine", "svg_compose"):
+    for node_id in ("page_refine", "page_compose"):
         assert nodes[node_id].config["provider_id"] == "default"
         assert "model" not in nodes[node_id].config
         assert "profile" not in nodes[node_id].config
@@ -194,8 +195,8 @@ def test_default_template_routes_svg_and_pptx_into_output() -> None:
         if edge.target_node_id == "output"
     }
 
-    assert ("svg_compose", "semantic_svg", "output", "deliverables") in output_edges
-    assert ("svg_to_ppt", "pptx", "output", "deliverables") in output_edges
+    assert ("page_compose", "page", "output", "deliverables") in output_edges
+    assert ("pptx_export", "pptx", "output", "deliverables") in output_edges
 
 
 def test_default_template_routes_page_spec_through_assets_and_svg() -> None:
@@ -206,18 +207,17 @@ def test_default_template_routes_page_spec_through_assets_and_svg() -> None:
         for edge in template.edges
     }
 
-    assert "page-spec-svg-draft" not in nodes["svg_compose"].config["drawai_tools"]
-    assert "page-spec-assets" in nodes["svg_compose"].config["drawai_tools"]
-    assert "svg-validate" in nodes["svg_compose"].config["drawai_tools"]
+    assert "page-spec-svg-draft" not in nodes["page_compose"].config["drawai_tools"]
+    assert nodes["page_compose"].config["drawai_tools"] == ["format", "presentation"]
     assert ("input", "image", "sam_parse", "image") in edges
     assert ("input", "image", "ocr_parse", "image") in edges
     assert ("input", "image", "asset_prepare", "image") in edges
-    assert ("sam_parse", "sam_page_spec", "page_spec_fuse", "sam_page_spec") in edges
-    assert ("ocr_parse", "ocr_page_spec", "page_spec_fuse", "ocr_page_spec") in edges
-    assert ("page_spec_fuse", "page_spec", "page_spec_refine", "page_spec") in edges
-    assert ("page_spec_refine", "page_spec", "asset_prepare", "page_spec") in edges
-    assert ("asset_prepare", "page_spec", "svg_compose", "page_spec") in edges
-    assert ("asset_prepare", "page_spec", "svg_to_ppt", "page_spec") in edges
+    assert ("sam_parse", "page", "page_fuse", "sam_page") in edges
+    assert ("ocr_parse", "page", "page_fuse", "ocr_page") in edges
+    assert ("page_fuse", "page", "page_refine", "page") in edges
+    assert ("page_refine", "page", "asset_prepare", "page") in edges
+    assert ("asset_prepare", "page", "page_compose", "page") in edges
+    assert ("page_compose", "page", "pptx_export", "page") in edges
 
 
 def test_workflow_template_paths_are_under_ignored_workbench_dir(tmp_path: Path) -> None:

@@ -111,7 +111,7 @@ type SamPromptConfig = {
   text: string;
   confidence_threshold: number;
 };
-type PageSpecProcessingOperationOption = {
+type PageProcessingOperationOption = {
   processing_type: string;
   label: string;
   meaning: string;
@@ -150,12 +150,12 @@ const DEFAULT_WORKFLOW_FOLDERS: WorkflowFolder[] = [
   { folder_id: BUILTIN_WORKFLOW_FOLDER_ID, name: "DrawAI默认工作流", builtin: true },
   { folder_id: CUSTOM_WORKFLOW_FOLDER_ID, name: "自定义工作流" }
 ];
-const DEFAULT_PAGE_SPEC_PROCESSING_TYPES = ["no_process", "crop", "crop_nobg"];
-const PAGE_SPEC_PROCESSING_OPERATION_OPTIONS: PageSpecProcessingOperationOption[] = [
+const DEFAULT_PAGE_PROCESSING_TYPES = ["no_process", "crop", "crop_nobg", "image_generate", "image_edit"];
+const PAGE_PROCESSING_OPERATION_OPTIONS: PageProcessingOperationOption[] = [
   {
     processing_type: "no_process",
     label: "No process",
-    meaning: "Do not materialize this element in the processing stage; keep it as PageSpec structure for SVG Compose.",
+    meaning: "Do not materialize this element in the processing stage; keep it as Page structure for Page Compose.",
     chooseWhen: "Use for text, lines, shapes, tables, ordinary charts, structural diagrams, panels, and simple editable marks.",
     avoidWhen: "Avoid for photos, screenshots, textures, complex raster regions, separable foreground objects, Representation 2/3/4 thumbnails, Future representations thumbnails, and assets needing a processor."
   },
@@ -164,7 +164,7 @@ const PAGE_SPEC_PROCESSING_OPERATION_OPTIONS: PageSpecProcessingOperationOption[
     label: "Crop",
     meaning: "Crop source pixels with the local background preserved as an independent asset.",
     chooseWhen: "Use for photos, screenshots, heatmaps, dense textures, raster tiles, details coupled to their background, and a minority of representation/future thumbnails that must stay pixel-identical.",
-    avoidWhen: "Avoid for editable text, lines, simple shapes, table structure, transparent foreground objects, SVG-drawable regions, and Representation 2/3/4 or Future representations thumbnails that should be cleaned or regenerated."
+    avoidWhen: "Avoid for editable text, lines, simple shapes, table structure, transparent foreground objects, native editable regions, and Representation 2/3/4 or Future representations thumbnails that should be cleaned or regenerated."
   },
   {
     processing_type: "crop_nobg",
@@ -172,20 +172,6 @@ const PAGE_SPEC_PROCESSING_OPERATION_OPTIONS: PageSpecProcessingOperationOption[
     meaning: "Crop the source region and remove its background to produce a transparent foreground asset.",
     chooseWhen: "Use for logos, products, people, standalone illustrations, foreground icons, and clear separable subjects.",
     avoidWhen: "Avoid for screenshots, heatmaps, textures, UI, photos whose background should remain attached, and ambiguous boundaries."
-  },
-  {
-    processing_type: "chart_rebuild_reserved",
-    label: "Chart reserved",
-    meaning: "Reserve the element for a future structured chart rebuild processor; it does not materialize an asset now.",
-    chooseWhen: "Use only for chart elements that clearly need future structured chart reconstruction.",
-    avoidWhen: "Avoid for non-chart elements, ordinary chart structures SVG Compose can draw, and chart screenshots that should be cropped."
-  },
-  {
-    processing_type: "svg_self_draw",
-    label: "SVG processor",
-    meaning: "Generate an independent SVG asset for this element during the processing stage.",
-    chooseWhen: "Use for complex vector elements that must become standalone SVG assets before final composition.",
-    avoidWhen: "Avoid for ordinary text, lines, shapes, tables, and elements SVG Compose can draw directly."
   },
   {
     processing_type: "image_generate",
@@ -203,139 +189,38 @@ const PAGE_SPEC_PROCESSING_OPERATION_OPTIONS: PageSpecProcessingOperationOption[
   }
 ];
 const AGENT_DEFAULT_TASKS: Record<string, string> = {
-  page_spec_refine: `DrawAI PageSpec refinement task.
-
-You are operating on one page. The connected PageSpec is the only structured page model for this node. The refined PageSpec elements array is the handoff to every downstream node.
-
-DrawAI's overall task is to vectorize an input image. This node is in the visual element parsing and correction stage. Your job is to refine the previous PageSpec result against the original page image.
-
-Goal: read the original page image and the connected drawai.page_spec.v1 file, then write the refined drawai.page_spec.v1 file to the declared output path. The refinement must correct all page elements: add missing elements, delete redundant elements, split or merge elements, adjust kind, role, coordinates, z-order, text, style, and processing operation.
-
-Required operations:
-- Treat the original image as visual truth and the connected PageSpec as evidence.
-- Check for redundant and missing elements. Add visible missing elements and delete duplicate, noisy, false-positive, or fully represented elements from elements.
-- Split an element when one box contains multiple independent visual parts that should not share one processing operation.
-- Merge elements when multiple boxes describe the same visual object. Keep the clearest existing id and delete redundant boxes.
-- Do not merge elements that require different processing operations. If one element contains parts that require different operations, split it.
-- For every retained or new element, set build.processing_type. Use only the processing operations provided in this task prompt. Do not invent or use unavailable operations.
-- If an element does not need an independent processed asset, use the processing operation that means no processing/materialization.
-- Preserve stable ids and record compact changes in metadata.refine_changes.
-
-Element field guide:
-- kind: one of text, shape, image, diagram, connector, table, chart, formula, or unknown.
-- box_px: [x, y, width, height] in source image pixels. Width and height must be positive.
-- build.mode: construction mode, such as editable_text, vector, asset_ref, or structured.
-- build.processing_type: processing operation. It must be one of the available operations in this prompt.
-- build.asset_id: required when the selected processing operation produces an independent asset.
-- materialization: generated by a later processing node. Do not write or fake it in this refine node.
-
-${pageSpecProcessingOperationsPrompt(DEFAULT_PAGE_SPEC_PROCESSING_TYPES)}
-
-Output requirements:
-- Write exactly one JSON object with schema drawai.page_spec.v1.
-- The output PageSpec must validate under drawai.page_spec.v1.
-- Before finishing, run the DrawAI format tool against the declared output path: format validate --format-id drawai.page_spec.v1 --path <declared PageSpec output path>. Finish only after validation reports ok.`,
-  svg_generation: `IMAGE VECTORIZATION TASK
-Goal: convert one bitmap figure into an editable, PPT-stable SVG.
-
-OVERALL DRAWAI PIPELINE
-1. Asset parsing: SAM/OCR produce PageSpec element evidence for one page.
-2. PageSpec refinement and asset preparation: refine elements and materialize crop/crop_nobg outputs into element.materialization in the PageSpec bundle.
-3. Image editabilization: reconstruct the whole figure as editable SVG/PPT by combining SVG primitives/text with allowed raster crop assets.
-
-The current Agent node executes stage 3 only. Do not redo parsing, refinement, or asset preparation. Use the original image as visual truth. If the connected input list includes no PageSpec, treat this as the direct-image path from the start. When a materialized PageSpec input is connected, use it as the structured plan and use only its element.materialization outputs as raster asset sources.
-
-You may use ordinary shell utilities or short local scripts to inspect connected files and write node-local outputs. For DrawAI-specific behavior, do not inspect repository source code, import internal DrawAI modules, or call internal Python APIs; use only the declared DrawAI CLI tools and their help / format describe contracts.
-
-Primary reading order:
-1. Original/current reference image and connected materialized PageSpec when present.
-2. When a PageSpec input is connected, compute PageSpec materialization hrefs via page-spec-assets --svg-dir svg before inserting any raster href. In image-only runs, skip this step entirely.
-3. Do not look for unconnected OCR, template, layout, request, or parser files.
-
-Path model:
-- The declared SVG output is the downstream semantic output.
-- In PageSpec-connected runs, write auxiliary semantic_0.svg/rendered_0.png/validation_report_0.json, semantic_1.svg/rendered_1.png/validation_report_1.json, optional semantic_2.svg/rendered_2.png/validation_report_2.json, rendered.png, validation_report_final.json, iteration_log.md, and iteration_log.jsonl inside the same node output directory.
-- In image-only runs, write semantic_0.svg, semantic_1.svg when a refinement round is used, optional semantic_2.svg only when validation failed, semantic.svg, validation_report_final.json, iteration_log.md, and iteration_log.jsonl. rendered*.png files are optional in image-only runs.
-- DrawAI mirrors the declared final SVG to svg/semantic.svg after the node succeeds. When a PageSpec input is connected, compute PageSpec asset hrefs with page-spec-assets --svg-dir svg and validate PageSpec-connected SVGs with svg-validate --href-base-dir svg. In image-only runs, skip PageSpec asset hrefs entirely.
-
-SOURCE POLICY
-- svg_self_draw: editable SVG primitives/text for text, formulas, arrows, frames, tables, axes, borders, simple charts, simple icons, and simple diagram components.
-- crop: exact local crop image for screenshots, photos, dense raster texture, heatmaps, complex small icons, or details unsuitable for faithful SVG redraw.
-- crop_nobg: no-background crop image when a foreground object should sit over reconstructed editable SVG background.
-- Use refined source labels as the default; override only when visible evidence and current render show another strategy is more faithful.
-- Insert only hrefs returned by page-spec-assets for PageSpec materialization outputs.
-- Do not use raster images to cover text, arrows, panels, tables, formulas, axes, or structure that should remain editable.
-
-RUN1 / COMPLETE FIRST PASS
-- Write semantic_0.svg.
-- It must be a complete whole-figure SVG, not a placeholder map, skeleton, gray-box map, or list of asset boxes.
-- Cover the whole canvas.
-- Use SVG/text for svg_self_draw elements.
-- Use PageSpec materialization image hrefs for crop/crop_nobg elements when available.
-- Preserve refined bboxes unless visible evidence shows they need adjustment.
-- In PageSpec-connected runs, render/validate semantic_0.svg to rendered_0.png and validation_report_0.json with svg-validate --href-base-dir svg.
-- Record Run1 in iteration_log.md and iteration_log.jsonl.
-
-REFINE LOOP / DEFAULT 1 ROUND, MAX 2 ROUNDS
-At each round, render the latest SVG with svg-validate when a PageSpec input is connected. In image-only runs, render only if a renderer is available through declared tools; otherwise inspect the SVG structure and compare against the original image directly. Inspect whole figure first then local regions, and fix the highest-impact issues. Default to one refinement round, skip it only when Run1 is already acceptable, and run a second round only for validator failures or a clearly blocking structure issue.
-
-Round outputs:
-- In PageSpec-connected runs, Round 1 writes semantic_1.svg, rendered_1.png, and validation_report_1.json.
-- In PageSpec-connected runs, optional Round 2 writes semantic_2.svg, rendered_2.png, and validation_report_2.json.
-- In image-only runs, Round 1 writes semantic_1.svg when used, and optional Round 2 writes semantic_2.svg only when validation failed. Rendered PNGs and per-round validation reports are optional in image-only runs; validation_report_final.json remains required.
-
-Stop after Run1 or Round 1 when validation is ok, the render is coherent, editable structures remain editable, crop/crop_nobg regions use allowed sources, and another round would only improve minor details.
-
-FINALIZATION
-- Choose the latest acceptable SVG as final.
-- Write semantic.svg and the declared SVG output.
-- In PageSpec-connected runs, render/validate semantic.svg to rendered.png and validation_report_final.json with svg-validate --href-base-dir svg. In image-only runs, validate the declared SVG with the format tool and record the result in validation_report_final.json.
-- Write iteration_log.md and iteration_log.jsonl.
-
-OVERALL SVG/PPT PROFILE
-Target DrawAI Scientific SVG Profile v1 for editable PPT conversion. Use rect, circle/ellipse, line/polyline/path, polygon, text/tspan, g, and simple defs/markers/gradients. Use image only for explicit PageSpec materialized raster assets. Do not output CSS style blocks, filters, masks, clipPath, foreignObject, textPath, pattern fills, base64 images, external image URLs, absolute paths, symbol, or use. Prefer direct presentation attributes. Preserve editable text/formulas with text/tspan and Unicode math/superscript/subscript. Mark non-editable raster assets data-pb-editable="false" and editable vectors/text data-pb-editable="true".`,
-  custom_agent: `Use the connected input files as context and produce exactly the output files declared by this node configuration.
-
-This is a configurable DrawAI Agent node. The node editor controls the task, input inclusion, input descriptions, output declarations, provider, model/profile/reasoning settings, timeout, and runtime constraints. Read the connected files listed in the prompt, follow the declared output formats, and write only the declared outputs.`
+  "page_refine": "DrawAI 原生 Page 精修任务。\n对照原图校正已连接的 presentation.document.v1。页面位于 pages[0]，对象位于 objects，分组用 children。\n保留 document.page_size 与原图比例。位置、尺寸、字号、线宽均为 pt，96 DPI 通常像素乘 0.75；以 Page.metadata.source.pt_per_px 为实际缩放比，小图或超大图会按 PowerPoint 画布范围等比缩放。\n校正缺失、重复、类型、层级、对象边界、文字、颜色、字号、线条和 z-order；最终决定直接写入 Page.objects。\n对象属性严格使用 presentation schema 与属性目录，如 object.frame、object.z_order、shape.geometry.preset、\npaint.kind、paint.solid.color、stroke.paint、text.body.paragraphs。查询 presentation schema / capabilities。\nObject.metadata 保存解析证据 source_refs、role、geometry_px，以及 processing: {type, parameters}。\n原生几何一律 pt；geometry_px 只用于素材裁剪，必须与当前 object.frame 对应的原图像素坐标一致，边界调整后更新或删除过期 geometry_px。\n可编辑结构选择 no_process；照片、复杂插图使用明确的素材处理策略。\n裁剪或生成素材的对象先保留 object.frame 与 metadata.processing；Asset Prepare 会将其变成 picture 并登记 Document.assets。\nPage.metadata.source 保存原图路径与 width_px/height_px。不要把证据或处理指令塞入 native properties。\n保留已连接文档的素材引用。写入新目录时复制素材或正确重定位相对路径，确保 assets.path 相对于输出 JSON 所在目录可解析。\n\n## Available Processing Operations\n\n### no_process\n\nMeaning: Do not materialize this element in the processing stage. Keep it as Page structure for downstream Page Compose to draw from its text, style, geometry, coordinates, and semantics.\n\nChoose when: Choose for text, lines, arrows, shapes, tables, ordinary chart structure, simple vector icons, background panels, diagrams that should remain structural, and any element that does not need an independent processed asset.\n\nDo not choose when: Do not choose for photos, screenshots, textures, complex raster regions, foreground objects that need background removal, tiny raster thumbnails, conceptual illustration icons, future-state preview images, low-quality semantic thumbnails, or elements that require a dedicated processor before Page Compose.\n\n### crop\n\nMeaning: Crop the element region from the original image and preserve source pixels, local background, and raster detail as an independent asset.\n\nChoose when: Choose for photos, screenshots, heatmaps, complex textures, dense raster tiles, small complex raster icons that must preserve exact source pixels, and regions whose subject is visually coupled to its local background. Use crop for low-resolution thumbnails only when exact source-pixel preservation is visibly more important than cleanup or regeneration.\n\nDo not choose when: Do not choose for editable text, lines, arrows, simple shapes, ordinary table structure, transparent foreground objects, elements that Page Compose can draw directly, or low-resolution conceptual icons/thumbnails that should be cleaned by image_edit or regenerated by image_generate. Do not default source-grounded conceptual preview thumbnails to crop when image_edit or image_generate is enabled and a cleaner asset would preserve the intended visual role better.\n\n### crop_nobg\n\nMeaning: Crop the element region and remove its background, producing a transparent foreground asset.\n\nChoose when: Choose for logos, products, people, standalone objects, foreground illustrations, transparent icons, and visually separable subjects with clear boundaries.\n\nDo not choose when: Do not choose for screenshots, heatmaps, textures, software UI, photos whose background must remain attached, editable structures, or objects whose boundary is too ambiguous for background removal.\n\n### image_generate\n\nMeaning: Generate a new raster image asset from the element's semantic role, nearby labels, page context, and target box size. The result will be scaled back into the original Page box.\n\nChoose when: Choose for image-like conceptual graphics, illustrative icons, predicted/future representation thumbnails, missing or low-quality visual assets, and regions where copying source pixels would preserve noise rather than a clean representation. Prefer image_generate when the source crop is missing, too tiny, too noisy, or semantically clear enough to synthesize from labels and surrounding context. Keep the classifier selective: not every image-like element should be generated if crop, crop_nobg, image_edit, or no_process is the more faithful operation.\n\nDo not choose when: Do not choose for editable text, lines, simple shapes, tables, charts, source pixels that are already acceptable as crops and must remain pixel-identical, or foreground objects that only need background removal.\n\n### image_edit\n\nMeaning: Crop the source element and edit it into a cleaner raster asset while preserving its original composition, visual role, colors, aspect, and placement constraints.\n\nChoose when: Choose when the source crop already contains the target object but needs cleanup, redraw, deblurring, background adjustment, style harmonization, higher-quality reconstruction, or readable preservation of a tiny conceptual icon. Prefer image_edit over crop for source-grounded thumbnails, previews, and illustrative icons when the crop is visibly low-resolution but the original composition should stay recognizable. Keep the classifier selective: use crop/crop_nobg/no_process when source-pixel preservation, transparent extraction, or structural reconstruction is more faithful.\n\nDo not choose when: Do not choose for elements that should remain structural, direct crops that are already good enough and must remain pixel-identical, fully missing assets better suited to image_generate, or standalone foreground objects where crop_nobg is sufficient.\n结束前运行 format validate --format-id presentation.document.v1 --path <declared output>。",
+  "page_compose": "DrawAI 原生 Page 组合任务。\n根据原图与已连接的 presentation.document.v1，完成一个可直接导出原生 PPTX 的 Page。\n最终制作源必须为 presentation.document.v1，包含 pages[0].objects、properties、assets。\n这一步负责页面构建和视觉校正：完整重建文字、形状、连接线、图表、表格与分组，保持布局、层叠、颜色与比例。\n位置、尺寸、字号与线宽均为 pt；原图 px 按 Page.metadata.source.pt_per_px（通常 0.75）转换，小图和超大图以初始化的文档画布为准。文档用 properties.document.page_size 设置画布。\n使用 presentation schema / capabilities 查询原生属性。常见属性：object.frame、object.z_order、\nshape.geometry.preset、shape.geometry.paths、paint.kind、paint.solid.color、stroke.width、stroke.paint、\ntext.body.paragraphs、text.run.font.size、text.run.font.latin/east_asian、picture.asset_ref、picture.aspect_fit。\n文字用 text_box 和原生富文本；线条用 connector（Python 可用 pptx_skill.make_connector）；表格用 table；\n有真实数据的图表用 chart。复杂局部插图使用已处理的 picture。不要将整页图片作为重建结果。\nAsset Prepare 已把素材登记到 Document.assets，并为相应 picture 写入 picture.asset_ref。\n保留这些素材，正确复制或重定位 assets.path，使其相对于输出 JSON 所在目录可解析。\n没有 Page 输入时直接根据原图创建 Document、Page 和 Objects。\n可以使用当前安装的 pptx_skill Python API 或写 JSON；辅助构建脚本和检查报告保存在本节点 output 目录。\n先完成整个页面，然后用 presentation export <document> --pptx <new preview.pptx> 直接导出并检查实际原生对象。\n可用渲染器时运行 presentation render <preview.pptx> --output-dir <new preview directory>，查看实际 PPTX 的 PNG 后修正。\n默认进行一轮有依据的视觉校正；仅在导出校验失败或明显缺失时继续修正。导出失败必须修复。\n最终只把完整 Page 文档写入声明的输出 JSON，供下游直接导出 PPTX。\n结束前运行 format validate --format-id presentation.document.v1 --path <declared output>。\n",
+  "custom_agent": "Read connected files and write the declared outputs."
 };
 const AGENT_DEFAULT_CONSTRAINTS: Record<string, string[]> = {
-  page_spec_refine: [
-    "Use only connected input files listed in this prompt and declared DrawAI tools.",
-    "Do not inspect repository source code, import internal DrawAI modules, or call internal DrawAI APIs; use declared DrawAI CLI tools for schema/tool contracts.",
-    "Do not render final SVG/PPT. This node only refines one PageSpec page.",
-    "Deleted elements must be absent from the output elements array; record deletion only in metadata.refine_changes.",
-    "Write the declared PageSpec output exactly as UTF-8 JSON."
+  "page_refine": [
+    "Read the original image as visual evidence and preserve all visible content and layout.",
+    "Write exactly one presentation.document.v1 document containing one Page; use points for all native geometry.",
+    "Keep text, shapes, connectors, tables and charts editable using native objects.",
+    "Write the declared output, validate it with format validate, and report actual validation failures."
   ],
-  svg_generation: [
-    "Use only connected input files listed in this prompt and declared DrawAI tools.",
-    "Do not inspect repository source code, import internal DrawAI modules, or call internal DrawAI APIs; use declared DrawAI CLI tools for DrawAI-specific behavior.",
-    "Do not redo parsing or PageSpec refinement; consume the connected materialized PageSpec when present and the original image as evidence.",
-    "Do not use MCP tools, apps, web search, memories, skills, hooks, or multi-agent delegation.",
-    "Do not invent image hrefs, external URLs, file:// URLs, absolute paths, or base64 images.",
-    "Do not rasterize panels, arrows, text, formulas, grids, tables, axes, or whole diagram structure.",
-    "Write the declared final SVG plus task-requested auxiliary render/report/log files inside this node output directory and keep the final chat response short."
+  "page_compose": [
+    "Read the original image as visual evidence and preserve all visible content and layout.",
+    "Write exactly one presentation.document.v1 document containing one Page; use points for all native geometry.",
+    "Keep text, shapes, connectors, tables and charts editable using native objects.",
+    "Write the declared output, validate it with format validate, and report actual validation failures."
   ],
-  custom_agent: [
-    "Treat every connected input file as explicit node context.",
-    "Honor the configured output declarations over node defaults.",
-    "Write only the declared output paths inside this node work directory."
+  "custom_agent": [
+    "Honor the connected inputs and declared output paths."
   ]
 };
 const WORKFLOW_TYPE_CONTRACTS: Record<string, string> = {
-  image: "Raster image file. Use it as visual evidence; do not rewrite it unless this node declares an image output.",
-  page_spec:
-    "Canonical page composition model. JSON contains schema drawai.page_spec.v1, page_id, source, canvas, optional background, and elements with id, kind, box_px, z_index, role, build instructions including processing_type, style, measurement, source_refs, metadata, and optional materialization outputs.",
-  semantic_svg: "Editable SVG file with an <svg> root following the DrawAI semantic SVG/PPT profile.",
-  pptx: "PowerPoint Open XML .pptx package.",
-  final_outputs: "Output-node manifest listing collected deliverables and optional mirrored paths."
+  image: "Raster source image; visual evidence.",
+  page: "presentation.document.v1 with one native Page, objects, properties and document assets. Geometry uses pt. Processing instructions and source evidence use metadata.",
+  pptx: "PowerPoint Open XML package with native editable objects.",
+  final_outputs: "Manifest of final deliverables."
 };
 const WORKFLOW_FORMAT_CONTRACTS: Record<string, string> = {
-  "drawai.image.v1": "Openable raster image file, usually PNG/JPEG/WebP.",
-  "drawai.page_spec.v1":
-    "UTF-8 JSON object with schema drawai.page_spec.v1. It is the PageSpec-first DAG artifact: source, canvas, optional background, canonical page elements with kind text|shape|image|diagram|connector|table|chart|formula|group|unknown, and optional bundle-relative materialization outputs.",
-  "drawai.semantic_svg.v1": "SVG XML file whose document root is <svg>.",
-  "drawai.pptx.v1": "Valid zipped PowerPoint Open XML package containing [Content_Types].xml and ppt/presentation.xml.",
-  "drawai.final_outputs.v1": "UTF-8 JSON object with an outputs array generated by an output node."
+  "drawai.image.v1": "Raster image file.",
+  "presentation.document.v1": WORKFLOW_TYPE_CONTRACTS.page,
+  "drawai.pptx.v1": WORKFLOW_TYPE_CONTRACTS.pptx,
+  "drawai.final_outputs.v1": WORKFLOW_TYPE_CONTRACTS.final_outputs
 };
 const DEFAULT_SAM_PROMPTS: SamPromptConfig[] = [
   { id: "arrow", text: "arrow", confidence_threshold: 0.3 },
@@ -348,68 +233,14 @@ const DEFAULT_SAM_PROMPTS: SamPromptConfig[] = [
 ];
 const NODE_PICKER_GROUP_ORDER = ["Processor", "Agent", "Review", "Export"];
 const WORKFLOW_FORMAT_OPTIONS: WorkflowFormatOption[] = [
-  {
-    format_id: "drawai.image.v1",
-    type: "image",
-    label: "Image",
-    description: "Generated or edited image file."
-  },
-  {
-    format_id: "drawai.page_spec.v1",
-    type: "page_spec",
-    label: "Page Spec",
-    description: "Canonical page composition JSON."
-  },
-  {
-    format_id: "drawai.semantic_svg.v1",
-    type: "semantic_svg",
-    label: "Semantic SVG",
-    description: "Editable semantic SVG file."
-  },
-  {
-    format_id: "drawai.pptx.v1",
-    type: "pptx",
-    label: "PPTX",
-    description: "Exported PowerPoint presentation."
-  },
-  {
-    format_id: "drawai.final_outputs.v1",
-    type: "final_outputs",
-    label: "Final Outputs",
-    description: "Collected output manifest JSON."
-  }
+  { format_id: "drawai.image.v1", type: "image", label: "Image", description: "Raster image." },
+  { format_id: "presentation.document.v1", type: "page", label: "Page", description: "Native Page document with geometry in points." },
+  { format_id: "drawai.pptx.v1", type: "pptx", label: "PPTX", description: "Native editable PowerPoint." },
+  { format_id: "drawai.final_outputs.v1", type: "final_outputs", label: "Final Outputs", description: "Deliverable manifest." }
 ];
 const WORKFLOW_ANY_TYPES = WORKFLOW_FORMAT_OPTIONS.map((option) => option.type);
 
 const NODE_PRESETS: NodePreset[] = [
-  {
-    key: "svg-agent",
-    node_type: "agent",
-    title: "SVG Agent",
-    icon: "A",
-    description: "Agent node that returns semantic SVG content.",
-    inputs: [
-      port("image", "Image", ["image"], "drawai.image.v1"),
-      port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1")
-    ],
-    outputs: [port("semantic_svg", "Semantic SVG", ["semantic_svg"], "drawai.semantic_svg.v1", false, "single", "deliverable")],
-    config: {
-      preset_id: "svg_generation",
-      provider_id: WORKBENCH_DEFAULT_AGENT_PROVIDER_ID,
-      task: AGENT_DEFAULT_TASKS.svg_generation,
-      constraints: AGENT_DEFAULT_CONSTRAINTS.svg_generation,
-      drawai_tools: ["format", "page-spec-assets", "svg-validate"],
-      outputs: [
-        {
-          port_id: "semantic_svg",
-          path: "output/semantic.svg",
-          format_id: "drawai.semantic_svg.v1",
-          type: "semantic_svg",
-          description: "Editable semantic SVG rooted at an svg element."
-        }
-      ]
-    }
-  },
   {
     key: "custom-agent",
     node_type: "agent",
@@ -439,9 +270,9 @@ const NODE_PRESETS: NodePreset[] = [
     node_type: "processor",
     title: "SAM Parse",
     icon: "R",
-    description: "Run SAM prompts and write visual elements as PageSpec.",
+    description: "Run SAM prompts and write visual elements as Page.",
     inputs: [port("image", "Image", ["image"], "drawai.image.v1")],
-    outputs: [port("sam_page_spec", "SAM Page Spec", ["page_spec"], "drawai.page_spec.v1", false)],
+    outputs: [port("page", "Page", ["page"], "presentation.document.v1", false)],
     config: { processor_id: "sam_parse", stage: "sam_parse", prompts: DEFAULT_SAM_PROMPTS }
   },
   {
@@ -449,49 +280,49 @@ const NODE_PRESETS: NodePreset[] = [
     node_type: "processor",
     title: "OCR Parse",
     icon: "R",
-    description: "Run OCR and write text elements as PageSpec.",
+    description: "Run OCR and write text elements as Page.",
     inputs: [port("image", "Image", ["image"], "drawai.image.v1")],
-    outputs: [port("ocr_page_spec", "OCR Page Spec", ["page_spec"], "drawai.page_spec.v1", false)],
+    outputs: [port("page", "Page", ["page"], "presentation.document.v1", false)],
     config: { processor_id: "ocr_parse", stage: "ocr_parse" }
   },
   {
-    key: "page-spec-fuse",
+    key: "page-fuse",
     node_type: "processor",
-    title: "PageSpec Fuse",
+    title: "Page Fuse",
     icon: "R",
-    description: "Fuse SAM and OCR PageSpec evidence into one PageSpec.",
+    description: "Fuse SAM and OCR Page evidence into one Page.",
     inputs: [
-      port("sam_page_spec", "SAM Page Spec", ["page_spec"], "drawai.page_spec.v1"),
-      port("ocr_page_spec", "OCR Page Spec", ["page_spec"], "drawai.page_spec.v1")
+      port("sam_page", "SAM Page", ["page"], "presentation.document.v1"),
+      port("ocr_page", "OCR Page", ["page"], "presentation.document.v1")
     ],
-    outputs: [port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1", false)],
-    config: { processor_id: "page_spec_fuse", stage: "fuse_elements" }
+    outputs: [port("page", "Page", ["page"], "presentation.document.v1", false)],
+    config: { processor_id: "page_fuse", stage: "fuse_elements" }
   },
   {
-    key: "page-spec-refine",
+    key: "page-refine",
     node_type: "agent",
-    title: "PageSpec Refine",
+    title: "Page Refine",
     icon: "A",
-    description: "Agent node that refines one PageSpec directly.",
+    description: "Agent node that refines one Page directly.",
     inputs: [
       port("image", "Image", ["image"], "drawai.image.v1"),
-      port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1")
+      port("page", "Page", ["page"], "presentation.document.v1")
     ],
-    outputs: [port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1", false)],
+    outputs: [port("page", "Page", ["page"], "presentation.document.v1", false)],
     config: {
-      preset_id: "page_spec_refine",
+      preset_id: "page_refine",
       provider_id: WORKBENCH_DEFAULT_AGENT_PROVIDER_ID,
-      page_spec_processing_types: [...DEFAULT_PAGE_SPEC_PROCESSING_TYPES],
-      task: AGENT_DEFAULT_TASKS.page_spec_refine,
-      constraints: AGENT_DEFAULT_CONSTRAINTS.page_spec_refine,
-      drawai_tools: ["format"],
+      page_processing_types: [...DEFAULT_PAGE_PROCESSING_TYPES],
+      task: AGENT_DEFAULT_TASKS.page_refine,
+      constraints: AGENT_DEFAULT_CONSTRAINTS.page_refine,
+      drawai_tools: ["format", "presentation"],
       outputs: [
         {
-          port_id: "page_spec",
-          path: "output/page_spec.json",
-          format_id: "drawai.page_spec.v1",
-          type: "page_spec",
-          description: "Refined one-page PageSpec JSON."
+          port_id: "page",
+          path: "output/page.document.json",
+          format_id: "presentation.document.v1",
+          type: "page",
+          description: "Refined one-page Page JSON."
         }
       ]
     }
@@ -501,38 +332,38 @@ const NODE_PRESETS: NodePreset[] = [
     node_type: "processor",
     title: "Asset Prepare",
     icon: "R",
-    description: "Materialize raster PageSpec elements into the PageSpec bundle.",
+    description: "Materialize raster Page elements into the Page bundle.",
     inputs: [
       port("image", "Image", ["image"], "drawai.image.v1"),
-      port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1")
+      port("page", "Page", ["page"], "presentation.document.v1")
     ],
-    outputs: [port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1", false)],
+    outputs: [port("page", "Page", ["page"], "presentation.document.v1", false)],
     config: { processor_id: "asset_prepare", stage: "process_assets" }
   },
   {
-    key: "svg-compose",
+    key: "page-compose",
     node_type: "agent",
-    title: "SVG Compose",
+    title: "Page Compose",
     icon: "A",
-    description: "Agent node that composes semantic SVG from materialized PageSpec.",
+    description: "Compose native Page objects and processed assets.",
     inputs: [
       port("image", "Image", ["image"], "drawai.image.v1"),
-      port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1")
+      port("page", "Page", ["page"], "presentation.document.v1")
     ],
-    outputs: [port("semantic_svg", "Semantic SVG", ["semantic_svg"], "drawai.semantic_svg.v1", false, "single", "deliverable")],
+    outputs: [port("page", "Page", ["page"], "presentation.document.v1", false, "single", "deliverable")],
     config: {
-      preset_id: "svg_generation",
+      preset_id: "page_compose",
       provider_id: WORKBENCH_DEFAULT_AGENT_PROVIDER_ID,
-      task: AGENT_DEFAULT_TASKS.svg_generation,
-      constraints: AGENT_DEFAULT_CONSTRAINTS.svg_generation,
-      drawai_tools: ["format", "page-spec-assets", "svg-validate"],
+      task: AGENT_DEFAULT_TASKS.page_compose,
+      constraints: AGENT_DEFAULT_CONSTRAINTS.page_compose,
+      drawai_tools: ["format", "presentation"],
       outputs: [
         {
-          port_id: "semantic_svg",
-          path: "output/semantic.svg",
-          format_id: "drawai.semantic_svg.v1",
-          type: "semantic_svg",
-          description: "Editable semantic SVG rooted at an svg element."
+          port_id: "page",
+          path: "output/page.document.json",
+          format_id: "presentation.document.v1",
+          type: "page",
+          description: "Native Page document ready for PPTX export."
         }
       ]
     }
@@ -540,15 +371,12 @@ const NODE_PRESETS: NodePreset[] = [
   {
     key: "export",
     node_type: "export",
-    title: "SVG to PPT",
+    title: "Export PPTX",
     icon: "E",
-    description: "Fixed export node.",
-    inputs: [
-      port("semantic_svg", "Semantic SVG", ["semantic_svg"], "drawai.semantic_svg.v1"),
-      port("page_spec", "Page Spec", ["page_spec"], "drawai.page_spec.v1", false)
-    ],
+    description: "Export native Page objects directly to PowerPoint.",
+    inputs: [port("page", "Page", ["page"], "presentation.document.v1")],
     outputs: [port("pptx", "PPTX", ["pptx"], "drawai.pptx.v1", false, "single", "deliverable")],
-    config: { exporter_id: "svg_to_ppt" }
+    config: { exporter_id: "page_to_pptx" }
   },
   {
     key: "output",
@@ -556,7 +384,7 @@ const NODE_PRESETS: NodePreset[] = [
     title: "Output",
     icon: "O",
     description: "Collect visible final files.",
-    inputs: [port("deliverables", "Deliverables", ["semantic_svg", "pptx"], "", true, "many")],
+    inputs: [port("deliverables", "Deliverables", ["page", "pptx"], "", true, "many")],
     outputs: [port("final_outputs", "Final Outputs", ["final_outputs"], "drawai.final_outputs.v1", false)],
     config: { auto_collect_deliverables: true }
   }
@@ -896,26 +724,26 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
     updateNode(selectedNode.node_id, (node) => ({ ...node, config: { ...node.config, ...patch } }));
   }
 
-  function updatePageSpecProcessingType(processingType: string, enabled: boolean) {
-    if (!selectedNode || !isPageSpecRefineAgentNode(selectedNode)) return;
-    const selected = new Set(pageSpecProcessingTypes(selectedNode));
+  function updatePageProcessingType(processingType: string, enabled: boolean) {
+    if (!selectedNode || !isPageRefineAgentNode(selectedNode)) return;
+    const selected = new Set(pageProcessingTypes(selectedNode));
     if (enabled) selected.add(processingType);
     else selected.delete(processingType);
-    const next = PAGE_SPEC_PROCESSING_OPERATION_OPTIONS
+    const next = PAGE_PROCESSING_OPERATION_OPTIONS
       .map((option) => option.processing_type)
       .filter((item) => selected.has(item));
     if (next.length === 0) return;
-    updateSelectedNodeConfig({ page_spec_processing_types: next });
+    updateSelectedNodeConfig({ page_processing_types: next });
   }
 
-  function resetPageSpecRefineTask() {
-    if (!selectedNode || !isPageSpecRefineAgentNode(selectedNode)) return;
+  function resetPageRefineTask() {
+    if (!selectedNode || !isPageRefineAgentNode(selectedNode)) return;
     updateSelectedNodeConfig({
-      task: AGENT_DEFAULT_TASKS.page_spec_refine,
+      task: AGENT_DEFAULT_TASKS.page_refine,
       prompt_fragments: "",
       prompt_role: "",
       user_prompt: "",
-      page_spec_task_customized: false
+      page_task_customized: false
     });
   }
 
@@ -1398,11 +1226,11 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
     const presetId = String(selectedNode.config.preset_id || "custom_agent");
     const defaultOption = presetId === "custom_agent"
       ? workflowFormatOption("drawai.image.v1")
-      : presetId === "page_spec_refine"
-        ? workflowFormatOption("drawai.page_spec.v1")
-        : presetId === "svg_generation"
-          ? workflowFormatOption("drawai.semantic_svg.v1")
-          : workflowFormatOption("drawai.page_spec.v1");
+      : presetId === "page_refine"
+        ? workflowFormatOption("presentation.document.v1")
+        : presetId === "page_compose"
+          ? workflowFormatOption("presentation.document.v1")
+          : workflowFormatOption("presentation.document.v1");
     const output: AgentOutputConfig = {
       port_id: portId,
       path: defaultOutputPathForPort(portId, defaultOption.format_id),
@@ -1979,8 +1807,8 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
                   </div>
                 </div>
 
-                {isPageSpecRefineAgentNode(selectedNode) && (() => {
-                  const selectedProcessingTypes = pageSpecProcessingTypes(selectedNode);
+                {isPageRefineAgentNode(selectedNode) && (() => {
+                  const selectedProcessingTypes = pageProcessingTypes(selectedNode);
                   return (
                     <div className="workflow-inspector-section workflow-processing-section">
                       <div className="workflow-section-title">
@@ -1988,7 +1816,7 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
                         <strong>{selectedProcessingTypes.length}</strong>
                       </div>
                       <div className="workflow-processing-options">
-                        {PAGE_SPEC_PROCESSING_OPERATION_OPTIONS.map((option) => {
+                        {PAGE_PROCESSING_OPERATION_OPTIONS.map((option) => {
                           const checked = selectedProcessingTypes.includes(option.processing_type);
                           const lastChecked = checked && selectedProcessingTypes.length === 1;
                           return (
@@ -1997,7 +1825,7 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
                                 type="checkbox"
                                 checked={checked}
                                 disabled={readOnly || lastChecked}
-                                onChange={(event) => updatePageSpecProcessingType(option.processing_type, event.target.checked)}
+                                onChange={(event) => updatePageProcessingType(option.processing_type, event.target.checked)}
                               />
                               <span>
                                 <strong>{option.label}</strong>
@@ -2008,8 +1836,8 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
                           );
                         })}
                       </div>
-                      {selectedNode.config.page_spec_task_customized === true && (
-                        <button type="button" disabled={readOnly} onClick={resetPageSpecRefineTask}>
+                      {selectedNode.config.page_task_customized === true && (
+                        <button type="button" disabled={readOnly} onClick={resetPageRefineTask}>
                           恢复默认任务提示词
                         </button>
                       )}
@@ -2105,7 +1933,7 @@ export default function WorkflowWorkspace({ onError }: { onError: (message: stri
                         prompt_fragments: "",
                         prompt_role: ""
                       };
-                      if (isPageSpecRefineAgentNode(selectedNode)) patch.page_spec_task_customized = true;
+                      if (isPageRefineAgentNode(selectedNode)) patch.page_task_customized = true;
                       updateSelectedNodeConfig(patch);
                     }}
                   />
@@ -2475,20 +2303,20 @@ function agentTaskText(node: WorkflowNode): string {
     || configText(node.config.prompt_fragments)
     || configText(node.config.user_prompt);
   const task = raw || AGENT_DEFAULT_TASKS[agentPresetId(node)] || "";
-  if (isPageSpecRefineAgentNode(node) && node.config.page_spec_task_customized !== true) {
-    return pageSpecRefineTaskTextWithProcessingTypes(task, pageSpecProcessingTypes(node));
+  if (isPageRefineAgentNode(node) && node.config.page_task_customized !== true) {
+    return pageRefineTaskTextWithProcessingTypes(task, pageProcessingTypes(node));
   }
   return task;
 }
 
-function isPageSpecRefineAgentNode(node: WorkflowNode): boolean {
-  return node.node_type === "agent" && agentPresetId(node) === "page_spec_refine";
+function isPageRefineAgentNode(node: WorkflowNode): boolean {
+  return node.node_type === "agent" && agentPresetId(node) === "page_refine";
 }
 
-function pageSpecProcessingTypes(node: WorkflowNode): string[] {
-  const raw = node.config.page_spec_processing_types;
-  const known = new Set(PAGE_SPEC_PROCESSING_OPERATION_OPTIONS.map((option) => option.processing_type));
-  if (!Array.isArray(raw)) return [...DEFAULT_PAGE_SPEC_PROCESSING_TYPES];
+function pageProcessingTypes(node: WorkflowNode): string[] {
+  const raw = node.config.page_processing_types;
+  const known = new Set(PAGE_PROCESSING_OPERATION_OPTIONS.map((option) => option.processing_type));
+  if (!Array.isArray(raw)) return [...DEFAULT_PAGE_PROCESSING_TYPES];
   const selected: string[] = [];
   raw.forEach((item) => {
     if (typeof item !== "string") return;
@@ -2496,13 +2324,13 @@ function pageSpecProcessingTypes(node: WorkflowNode): string[] {
     if (!processingType || !known.has(processingType) || selected.includes(processingType)) return;
     selected.push(processingType);
   });
-  return selected.length > 0 ? selected : [...DEFAULT_PAGE_SPEC_PROCESSING_TYPES];
+  return selected.length > 0 ? selected : [...DEFAULT_PAGE_PROCESSING_TYPES];
 }
 
-function pageSpecProcessingOperationsPrompt(processingTypes: string[]): string {
+function pageProcessingOperationsPrompt(processingTypes: string[]): string {
   const selected = new Set(processingTypes);
   const sections = ["## Available Processing Operations"];
-  PAGE_SPEC_PROCESSING_OPERATION_OPTIONS
+  PAGE_PROCESSING_OPERATION_OPTIONS
     .filter((option) => selected.has(option.processing_type))
     .forEach((option) => {
       sections.push(
@@ -2520,16 +2348,12 @@ function pageSpecProcessingOperationsPrompt(processingTypes: string[]): string {
   return sections.join("\n\n");
 }
 
-function pageSpecRefineTaskTextWithProcessingTypes(task: string, processingTypes: string[]): string {
-  const processingBlock = pageSpecProcessingOperationsPrompt(processingTypes);
-  const beforeOutput = "\n\nOutput requirements:";
-  const operationSection = /## Available Processing Operations[\s\S]*?(?=\n\nOutput requirements:)/;
-  if (operationSection.test(task)) return task.replace(operationSection, processingBlock);
-  const outputIndex = task.indexOf(beforeOutput);
-  if (outputIndex >= 0) {
-    return `${task.slice(0, outputIndex).trim()}\n\n${processingBlock}${task.slice(outputIndex)}`;
-  }
-  return `${task.trim()}\n\n${processingBlock}`;
+function pageRefineTaskTextWithProcessingTypes(task: string, processingTypes: string[]): string {
+  const processingBlock = pageProcessingOperationsPrompt(processingTypes);
+  const operationSection = /## Available Processing Operations[\s\S]*/;
+  const ending = "结束前运行 format validate --format-id presentation.document.v1 --path <declared output>。";
+  if (operationSection.test(task)) return task.replace(operationSection, `${processingBlock}\n\n${ending}`);
+  return `${task.trim()}\n\n${processingBlock}\n\n${ending}`;
 }
 
 function agentConstraints(node: WorkflowNode): string[] {
@@ -2709,9 +2533,8 @@ function agentDrawAITools(node: WorkflowNode): string[] {
 }
 
 function agentDrawAIToolsForInputs(tools: string[], inputs: AgentInputPreview[]): string[] {
-  const hasPageSpec = inputs.some((input) => input.type === "page_spec" || input.format_id === "drawai.page_spec.v1");
-  if (hasPageSpec) return tools;
-  return tools.filter((toolId) => toolId !== "page-spec-assets" && toolId !== "svg-validate");
+  void inputs;
+  return tools.filter((toolId) => !["page-spec-assets", "svg-validate", "page-spec-svg-draft"].includes(toolId));
 }
 
 function agentDrawAIToolsText(node: WorkflowNode): string {
@@ -2723,9 +2546,8 @@ function drawAIToolsFromText(text: string): string[] {
 }
 
 function drawAIToolDescription(toolId: string): string {
+  if (toolId === "presentation") return "Export, inspect and render native Page documents using points.";
   if (toolId === "format") return "Inspect and validate DrawAI workflow file formats.";
-  if (toolId === "page-spec-assets") return "List materialized PageSpec element assets and compute SVG hrefs from a target SVG directory.";
-  if (toolId === "svg-validate") return "Validate and render a semantic SVG using canvas and materialized asset information from PageSpec.";
   return "Configured DrawAI CLI tool. Run the tool help command for the exact interface.";
 }
 

@@ -24,6 +24,8 @@ from fastapi.responses import FileResponse
 from lxml import etree
 from PIL import Image
 
+from ..presentation_page import load_page_document, save_page_document, copy_document_bundle, validate_document_assets, export_page_document, page_pt_per_px
+from pptx_skill.document import Document
 from ..artifacts import write_json
 from .assets import process_asset_plan_elements, read_asset_draft, validate_asset_plan, write_asset_draft
 from .agent_settings import (
@@ -772,8 +774,9 @@ def create_app(
     def compose_case(case_id: str) -> dict[str, Any]:
         case = _get_case_or_404(resolved_store, case_id)
         try:
-            ensure_v2_mutation_allowed(case)
-            resolved_runner.submit_rerun(case_id, "compose")
+            if not (Path(case.run_root) / "page.document.json").is_file():
+                ensure_v2_mutation_allowed(case)
+            resolved_runner.submit_rerun(case_id, "compose_page" if (Path(case.run_root) / "page.document.json").is_file() else "compose")
         except LegacyReadOnlyCaseError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except V2PackageUnavailableError as exc:
@@ -786,7 +789,8 @@ def create_app(
     def export_case(case_id: str) -> dict[str, Any]:
         case = _get_case_or_404(resolved_store, case_id)
         try:
-            ensure_v2_mutation_allowed(case)
+            if not (Path(case.run_root) / "page.document.json").is_file():
+                ensure_v2_mutation_allowed(case)
             resolved_runner.submit_rerun(case_id, "export")
         except LegacyReadOnlyCaseError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -807,19 +811,111 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"case": forked.to_api()}
 
+    @app.get("/api/cases/{case_id}/page-document")
+    def get_page_document(case_id: str) -> dict[str, Any]:
+        case = _get_case_or_404(resolved_store, case_id)
+        root = Path(case.run_root)
+        source = root / "page.document.json"
+        if not source.is_file():
+            raise HTTPException(
+                status_code=404, detail="Native Page document is not available yet"
+            )
+        report = _read_json_file(root / "reports" / "pptx_export_report.json") or {}
+        return {
+            "document": load_page_document(source).model_dump(
+                by_alias=True, exclude_none=True
+            ),
+            "preview_url": _case_file_url(case_id, "previews/page.png")
+            if (root / "previews/page.png").is_file()
+            else "",
+            "preview_status": report.get("preview", {}).get(
+                "status",
+                "ok" if (root / "previews/page.png").is_file() else "unavailable",
+            ),
+            "source_url": _case_file_url(case_id, "page.document.json"),
+            "pptx_url": _case_file_url(case_id, "exports/slide_deck.pptx")
+            if (root / "exports/slide_deck.pptx").is_file()
+            else "",
+        }
+
+    @app.patch("/api/cases/{case_id}/page-document")
+    async def update_page_document(case_id: str, request: Request) -> dict[str, Any]:
+        case = _get_case_or_404(resolved_store, case_id)
+        if case.status in {"queued", "analysis_running", "svg_running", "page_running"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot edit a Page while its workflow is running",
+            )
+        root = Path(case.run_root).resolve()
+        if not (root / "page.document.json").is_file():
+            raise HTTPException(
+                status_code=404, detail="Native Page document is not available"
+            )
+        payload = await request.json()
+        try:
+            document = Document.model_validate(payload)
+            validate_document_assets(document, root)
+            for asset in [
+                *document.assets.values(),
+                *([document.template] if document.template else []),
+            ]:
+                if "path" in asset:
+                    path = (root / asset["path"]).resolve()
+                    if not path.is_relative_to(root):
+                        raise ValueError(
+                            "Edited Page assets must remain inside this case"
+                        )
+                    asset["path"] = str(path)
+            edit_dir = root / "page_edits" / str(time.time_ns())
+            source = save_page_document(document, edit_dir / "page.document.json")
+            copy_document_bundle(source, source)
+            report = export_page_document(
+                source, edit_dir / "slide_deck.pptx", preview_dir=edit_dir / "preview"
+            )
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        write_json(edit_dir / "export_report.json", report)
+        copy_document_bundle(source, root / "page.document.json")
+        copy_document_bundle(source, root / "exports" / "page.document.json")
+        exports = root / "exports"
+        exports.mkdir(exist_ok=True)
+        shutil.copy2(edit_dir / "slide_deck.pptx", exports / "slide_deck.pptx")
+        write_json(root / "reports" / "pptx_export_report.json", report)
+        preview = edit_dir / "preview" / "slide-1.png"
+        if preview.is_file():
+            (root / "previews").mkdir(exist_ok=True)
+            shutil.copy2(preview, root / "previews" / "page.png")
+        elif (root / "previews" / "page.png").exists():
+            (root / "previews" / "page.png").unlink()
+        resolved_store.register_artifact(
+            case_id,
+            label="page_document",
+            path=root / "page.document.json",
+            media_type="application/json",
+        )
+        resolved_store.register_artifact(
+            case_id,
+            label="pptx",
+            path=exports / "slide_deck.pptx",
+            media_type=PPTX_MEDIA_TYPE,
+        )
+        return get_page_document(case_id)
+
     @app.get("/api/cases/{case_id}/svg-source")
     def get_svg_source(case_id: str) -> dict[str, Any]:
         case = _get_case_or_404(resolved_store, case_id)
         path = Path(case.run_root) / "svg" / "semantic.svg"
         if not path.exists() or not path.is_file():
-            raise HTTPException(status_code=404, detail="semantic SVG is not available yet")
+            raise HTTPException(
+                status_code=404, detail="semantic SVG is not available yet"
+            )
         return _svg_source_payload(resolved_store, case_id, path)
 
     @app.patch("/api/cases/{case_id}/svg-source")
     async def update_svg_source(case_id: str, request: Request) -> dict[str, Any]:
         case = _get_case_or_404(resolved_store, case_id)
         _reject_legacy_case_mutation(case)
-        if case.status in {"analysis_running", "svg_running"}:
+        if case.status in {"analysis_running", "svg_running", "page_running"}:
             raise HTTPException(status_code=409, detail="cannot edit SVG while the case is running")
         payload = await request.json()
         if not isinstance(payload, dict):
@@ -939,6 +1035,7 @@ def create_app(
             "process_assets",
             "compose",
             "compose_svg",
+            "compose_page",
             "package_run",
         }
         if stage not in accepted_stages:
@@ -947,7 +1044,8 @@ def create_app(
             if node_id and _case_has_workflow_node_runs(case):
                 resolved_runner.submit_workflow_rerun(case_id, node_id)
             else:
-                _reject_legacy_case_mutation(case)
+                if not _case_has_workflow_node_runs(case):
+                    _reject_legacy_case_mutation(case)
                 resolved_runner.submit_rerun(case_id, stage)  # type: ignore[arg-type]
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1543,6 +1641,9 @@ def _case_pptx_path(store: WorkbenchStore, case: CaseRecord) -> Path | None:
             path = Path(artifact.path).expanduser().resolve(strict=False)
             if path.is_file():
                 return path
+    native = Path(case.run_root) / "exports" / "slide_deck.pptx"
+    if native.is_file():
+        return native
     fallback = Path(case.run_root) / "svg_to_ppt" / "semantic.svg_to_ppt.pptx"
     if fallback.is_file():
         return fallback
@@ -1558,9 +1659,13 @@ def _merge_pptx_files(source_paths: list[Path], output_path: Path) -> None:
         return
     package_parts: dict[str, bytes] = {}
     with zipfile.ZipFile(source_paths[0], "r") as base_package:
-        package_parts = {name: base_package.read(name) for name in base_package.namelist()}
+        package_parts = {
+            name: base_package.read(name) for name in base_package.namelist()
+        }
         presentation = etree.fromstring(package_parts["ppt/presentation.xml"])
-        presentation_rels = etree.fromstring(package_parts["ppt/_rels/presentation.xml.rels"])
+        presentation_rels = etree.fromstring(
+            package_parts["ppt/_rels/presentation.xml.rels"]
+        )
         content_types = etree.fromstring(package_parts["[Content_Types].xml"])
         base_layout_target = _first_slide_layout_target(base_package)
 
@@ -1573,14 +1678,35 @@ def _merge_pptx_files(source_paths: list[Path], output_path: Path) -> None:
     next_rel_id = _next_relationship_id(presentation_rels)
     for source_path in source_paths[1:]:
         with zipfile.ZipFile(source_path, "r") as source_package:
-            source_content_types = etree.fromstring(source_package.read("[Content_Types].xml"))
+            source_content_types = etree.fromstring(
+                source_package.read("[Content_Types].xml")
+            )
+            source_size = etree.fromstring(
+                source_package.read("ppt/presentation.xml")
+            ).find(f"{{{PPT_NS}}}sldSz")
+            target_size = presentation.find(f"{{{PPT_NS}}}sldSz")
+            content_scale = (
+                min(
+                    int(target_size.get("cx")) / int(source_size.get("cx")),
+                    int(target_size.get("cy")) / int(source_size.get("cy")),
+                )
+                if source_size is not None and target_size is not None
+                else 1
+            )
             for source_slide in _ordered_slide_parts(source_package):
+                previous_parts = set(package_parts)
                 slide_part = f"ppt/slides/slide{next_slide_index}.xml"
                 source_rels = _pptx_part_rels_path(source_slide)
                 target_rels = _pptx_part_rels_path(slide_part)
-                package_parts[slide_part] = source_package.read(source_slide)
+                package_parts[slide_part] = _fit_slide_to_canvas(
+                    source_package.read(source_slide),
+                    source_package.read("ppt/presentation.xml"),
+                    presentation,
+                )
                 used_parts.add(slide_part)
-                _copy_part_content_type(source_content_types, content_types, source_slide, slide_part)
+                _copy_part_content_type(
+                    source_content_types, content_types, source_slide, slide_part
+                )
                 if source_rels in source_package.namelist():
                     package_parts[target_rels] = _copied_slide_relationships(
                         source_package,
@@ -1593,6 +1719,14 @@ def _merge_pptx_files(source_paths: list[Path], output_path: Path) -> None:
                         base_layout_target,
                     )
                     used_parts.add(target_rels)
+                if content_scale != 1:
+                    for part in set(package_parts) - previous_parts:
+                        if part.endswith(".xml") and part.startswith(
+                            ("ppt/charts/", "ppt/diagrams/")
+                        ):
+                            tree = etree.fromstring(package_parts[part])
+                            _scale_drawing_formatting(tree, content_scale)
+                            package_parts[part] = _xml_bytes(tree)
                 rel_id = f"rId{next_rel_id}"
                 etree.SubElement(
                     presentation_rels,
@@ -1621,9 +1755,104 @@ def _merge_pptx_files(source_paths: list[Path], output_path: Path) -> None:
     tmp_path.replace(output_path)
 
 
+def _fit_slide_to_canvas(
+    slide_xml: bytes,
+    source_presentation_xml: bytes,
+    target_presentation: etree._Element,
+) -> bytes:
+    """Contain a differently sized page using a native group transform."""
+    source_size = etree.fromstring(source_presentation_xml).find(f"{{{PPT_NS}}}sldSz")
+    target_size = target_presentation.find(f"{{{PPT_NS}}}sldSz")
+    if source_size is None or target_size is None:
+        return slide_xml
+    sw, sh = int(source_size.get("cx")), int(source_size.get("cy"))
+    tw, th = int(target_size.get("cx")), int(target_size.get("cy"))
+    if (sw, sh) == (tw, th):
+        return slide_xml
+    if min(sw, sh, tw, th) <= 0:
+        raise ValueError("PPTX canvas dimensions must be positive")
+    slide = etree.fromstring(slide_xml)
+    tree = slide.find(f"{{{PPT_NS}}}cSld/{{{PPT_NS}}}spTree")
+    if tree is None:
+        return slide_xml
+    drawings = [
+        node
+        for node in tree
+        if etree.QName(node).localname
+        in {"sp", "pic", "cxnSp", "graphicFrame", "grpSp"}
+    ]
+    if not drawings:
+        return slide_xml
+    group = etree.Element(f"{{{PPT_NS}}}grpSp")
+    non_visual = etree.SubElement(group, f"{{{PPT_NS}}}nvGrpSpPr")
+    shape_ids = [int(node.get("id")) for node in tree.iter(f"{{{PPT_NS}}}cNvPr")]
+    etree.SubElement(
+        non_visual,
+        f"{{{PPT_NS}}}cNvPr",
+        id=str(max(shape_ids, default=1) + 1),
+        name="Page canvas fit",
+    )
+    etree.SubElement(non_visual, f"{{{PPT_NS}}}cNvGrpSpPr")
+    etree.SubElement(non_visual, f"{{{PPT_NS}}}nvPr")
+    group_props = etree.SubElement(group, f"{{{PPT_NS}}}grpSpPr")
+    drawing_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    transform = etree.SubElement(group_props, f"{{{drawing_ns}}}xfrm")
+    scale = min(tw / sw, th / sh)
+    width, height = round(sw * scale), round(sh * scale)
+    for tag, attributes in (
+        ("off", {"x": (tw - width) // 2, "y": (th - height) // 2}),
+        ("ext", {"cx": width, "cy": height}),
+        ("chOff", {"x": 0, "y": 0}),
+        ("chExt", {"cx": sw, "cy": sh}),
+    ):
+        etree.SubElement(
+            transform,
+            f"{{{drawing_ns}}}{tag}",
+            **{key: str(value) for key, value in attributes.items()},
+        )
+    insertion = tree.index(drawings[0])
+    group.extend(drawings)
+    _scale_drawing_formatting(group, scale)
+    tree.insert(insertion, group)
+    return _xml_bytes(slide)
+
+
+def _scale_drawing_formatting(root: etree._Element, scale: float) -> None:
+    """Normalize absolute formatting lengths left unchanged by a group transform."""
+    drawing_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    attributes_by_tag = {
+        "rPr": ("sz", "kern", "spc"),
+        "defRPr": ("sz", "kern", "spc"),
+        "endParaRPr": ("sz", "kern", "spc"),
+        "ln": ("w",),
+        "bodyPr": ("lIns", "rIns", "tIns", "bIns", "spcCol"),
+        "pPr": ("marL", "marR", "indent", "defTabSz"),
+        "tcPr": ("marL", "marR", "marT", "marB"),
+        "spcPts": ("val",),
+        "buSzPts": ("val",),
+        "tab": ("pos",),
+        "outerShdw": ("blurRad", "dist"),
+        "innerShdw": ("blurRad", "dist"),
+        "glow": ("rad",),
+        "softEdge": ("rad",),
+    }
+    for node in root.iter():
+        if not isinstance(node.tag, str) or etree.QName(node).namespace != drawing_ns:
+            continue
+        for attribute in attributes_by_tag.get(etree.QName(node).localname, ()):
+            value = node.get(attribute)
+            if value is not None:
+                scaled = round(int(value) * scale)
+                if attribute == "sz" or etree.QName(node).localname == "buSzPts":
+                    scaled = max(100, min(400000, scaled))
+                node.set(attribute, str(scaled))
+
+
 def _ordered_slide_parts(package: zipfile.ZipFile) -> list[str]:
     presentation = etree.fromstring(package.read("ppt/presentation.xml"))
-    presentation_rels = etree.fromstring(package.read("ppt/_rels/presentation.xml.rels"))
+    presentation_rels = etree.fromstring(
+        package.read("ppt/_rels/presentation.xml.rels")
+    )
     rel_targets = {
         rel.get("Id"): rel.get("Target")
         for rel in presentation_rels.findall(f"{{{PKG_REL_NS}}}Relationship")
@@ -1851,7 +2080,7 @@ def _xml_bytes(element: etree._Element) -> bytes:
 
 
 def _active_cases(cases: list[CaseRecord]) -> list[CaseRecord]:
-    return [case for case in cases if case.status in {"analysis_running", "svg_running"}]
+    return [case for case in cases if case.status in {"analysis_running", "svg_running", "page_running"}]
 
 
 def _case_has_asset_draft(case: CaseRecord) -> bool:
@@ -1930,7 +2159,7 @@ def _xml_namespace(value: Any) -> str:
 def _refresh_batch_status_from_cases(store: WorkbenchStore, batch_id: str) -> None:
     cases = store.list_cases(batch_id)
     statuses = {case.status for case in cases}
-    if any(status in statuses for status in {"queued", "analysis_running", "svg_running"}):
+    if any(status in statuses for status in {"queued", "analysis_running", "svg_running", "page_running"}):
         store.update_batch_status(batch_id, "running")
     elif statuses == {"completed"}:
         store.update_batch_status(batch_id, "completed")
@@ -2594,9 +2823,9 @@ def _case_to_api_with_preview(store: WorkbenchStore, case: CaseRecord) -> dict[s
         None,
     )
     payload["preview_url"] = source_preview_url or (preview.to_api()["url"] if preview else "")
-    payload["editor_ready"] = (Path(case.run_root) / "reports" / "workbench" / "asset_draft.json").is_file()
+    payload["editor_ready"] = (Path(case.run_root) / "page.document.json").is_file() or (Path(case.run_root) / "reports" / "workbench" / "asset_draft.json").is_file()
     payload["compatibility_mode"] = (
-        classification.mode
+        "page" if (Path(case.run_root) / "page.document.json").is_file() else classification.mode
         if classification.mode in {"v2", "legacy_readonly"}
         else "none"
     )
@@ -2606,6 +2835,10 @@ def _case_to_api_with_preview(store: WorkbenchStore, case: CaseRecord) -> dict[s
 
 
 STANDARD_PROGRESS_FILES = (
+    ("page_document", "page.document.json"),
+    ("page_preview", "previews/page.png"),
+    ("pptx", "exports/slide_deck.pptx"),
+    ("pptx_export_report", "reports/pptx_export_report.json"),
     ("figure", "inputs/figure.png"),
     ("asset_draft", "reports/workbench/asset_draft.json"),
     ("approved_asset_plan", "reports/workbench/approved_asset_plan.json"),
@@ -2730,7 +2963,7 @@ def _workflow_node_metadata(store: WorkbenchStore, case: CaseRecord) -> list[dic
                 "provider_label": _workflow_provider_label(provider_id),
                 "model": model,
                 "api_presets": _dedupe_api_preset_summaries(node_api_presets),
-                "processor_types": processor_types if node.node_id == "page_spec_refine" else [],
+                "processor_types": processor_types if node.config.get("preset_id") in {"page_refine", "page_spec_refine"} else [],
             }
         )
     return metadata
@@ -2882,7 +3115,9 @@ def _svg_attempt_summary(attempt_dir: Path, files: list[dict[str, Any]]) -> dict
 
 
 def _pptx_export_progress(case_id: str, root: Path) -> dict[str, Any]:
-    report_path = root / "reports" / "svg_to_ppt_export_report.json"
+    report_path = root / "reports" / "pptx_export_report.json"
+    if not report_path.is_file():
+        report_path = root / "reports" / "svg_to_ppt_export_report.json"
     report = _read_json_file(report_path)
     if not report:
         return {
@@ -2906,7 +3141,7 @@ def _pptx_export_progress(case_id: str, root: Path) -> dict[str, Any]:
         "effective_export_mode": effective_export_mode,
         "export_mode": effective_export_mode,
         "editable_surface": str(report.get("editable_surface") or _pptx_editable_surface_for_backend(export_backend) or ""),
-        "report_url": _case_file_url(case_id, "reports/svg_to_ppt_export_report.json") if report_path.exists() else "",
+        "report_url": _case_file_url(case_id, report_path.relative_to(root).as_posix()) if report_path.exists() else "",
     }
 
 
@@ -3279,6 +3514,7 @@ def _workflow_artifact_overlay_kind(overlay_kind: str) -> str:
 
 def _workflow_artifact_overlay_label(overlay_kind: str) -> str:
     return {
+        "page": "Page objects",
         "page_spec": "PageSpec overlay",
         "element_plans": "Element plans overlay",
         "element_candidates": "Candidate overlay",
@@ -3320,13 +3556,13 @@ def _workflow_artifact_role(relative_path: str, kind: str, output_type: str, for
         return "log"
     name = Path(relative_path).name.lower()
     probe = f"{output_type} {format_id}".lower()
-    if "drawai.semantic_svg" in probe or "drawai.pptx" in probe or output_type in {"semantic_svg", "pptx"}:
+    if "presentation.document.v1" in probe or "drawai.semantic_svg" in probe or "drawai.pptx" in probe or output_type in {"page", "semantic_svg", "pptx"}:
         return "accepted"
     if name in {"semantic.svg", "semantic_svg.svg", "slide_deck.pptx"}:
         return "accepted"
     if name.startswith("semantic_") and name.endswith(".svg"):
         return "intermediate"
-    if name.startswith("rendered") and kind == "image":
+    if (name.startswith("rendered") or (name.startswith("slide-") and "/preview/" in relative_path)) and kind == "image":
         return "preview"
     if kind == "validation_report":
         return "validation"
@@ -3771,7 +4007,7 @@ def _workflow_node_overlay_source(
             kind = _workflow_overlay_kind(output_type, format_id, path)
             if kind:
                 candidates.append((_workflow_overlay_priority(kind), kind, path))
-    for filename in ("page_spec.json", "elements.json", "candidates.json", "element_analysis.json"):
+    for filename in ("page.document.json", "page_spec.json", "elements.json", "candidates.json", "element_analysis.json"):
         path = _case_relative_path(root, run_dir / "output" / filename)
         kind = _workflow_overlay_kind("", "", path)
         if kind:
@@ -3794,6 +4030,8 @@ def _workflow_node_overlay_source(
 
 def _workflow_overlay_kind(output_type: str, format_id: str, path: str) -> str:
     probe = f"{output_type} {format_id} {path}".lower()
+    if "presentation.document.v1" in probe or output_type == "page" or path.endswith("page.document.json"):
+        return "page"
     if "page_spec" in probe or path.endswith("page_spec.json"):
         return "page_spec"
     if "element_candidates" in probe or path.endswith("candidates.json"):
@@ -3812,6 +4050,8 @@ def _workflow_overlay_kind_from_payload(payload: object, *, fallback: str) -> st
         schema = str(payload.get("schema") or "")
         if schema == "drawai.asset_packages.v1" or (fallback == "asset_packages" and "asset_packages" in payload):
             return "asset_packages"
+        if schema == "presentation.document.v1":
+            return "page"
         if schema == "drawai.page_spec.v1":
             return "page_spec"
         if "element_candidate" in schema or "candidates" in payload:
@@ -3827,6 +4067,7 @@ def _workflow_overlay_kind_from_payload(payload: object, *, fallback: str) -> st
 
 def _workflow_overlay_priority(kind: str) -> int:
     return {
+        "page": 5,
         "page_spec": 10,
         "element_plans": 20,
         "asset_packages": 25,
@@ -3841,6 +4082,25 @@ def _workflow_viewer_elements_from_payload(
     *,
     root: Path | None = None,
 ) -> list[dict[str, Any]]:
+    if kind == "page":
+        document = Document.model_validate(payload)
+        from drawai.presentation_page import walk_objects
+        elements = []
+        for index, obj in enumerate(walk_objects(document.pages[0].objects)):
+            frame = obj.properties.get("object.frame")
+            if not frame:
+                continue
+            metadata = obj.metadata
+            elements.append(_workflow_viewer_element(
+                element_id=obj.id, bbox=tuple(float(frame[key]) / page_pt_per_px(document) for key in ("left", "top", "width", "height")),
+                element_type=obj.kind, source_candidate_ids=tuple(metadata.get("source_refs") or [obj.id]),
+                confidence=_confidence_label(metadata.get("confidence")),
+                processing_type=str(metadata.get("processing", {}).get("type", "no_process")),
+                object_type=str(metadata.get("role", obj.kind)), review_status="page", created_by_stage=str(metadata.get("parser", "page")),
+                change_reason=str(metadata.get("change_reason", "Native Page object")),
+                z_order=int(obj.properties.get("object.z_order", index)), geometry=metadata.get("geometry_px"),
+                parameters=metadata.get("processing", {}).get("parameters", {})))
+        return elements
     if kind == "page_spec":
         items = payload.get("elements", []) if isinstance(payload, Mapping) else payload
         return [

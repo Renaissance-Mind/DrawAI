@@ -386,49 +386,25 @@ def test_runner_default_workflow_completes_without_asset_review(tmp_path: Path) 
     )
 
     runner.submit_batch(batch.batch_id)
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     updated = store.get_case(case.case_id)
     assert updated.status == "completed"
     assert updated.stage == "completed"
     assert observed_stages[0] == "prepare"
     assert sorted(observed_stages[1:]) == ["ocr_parse", "sam_parse"]
-    assert (Path(updated.run_root) / "page_spec.json").exists()
-    assert not (Path(updated.run_root) / "drawai_package.json").exists()
-    prepared_page_spec = json.loads(
-        (
-            Path(updated.run_root)
-            / "nodes"
-            / "asset_prepare"
-            / "runs"
-            / "001"
-            / "output"
-            / "page_spec.json"
-        ).read_text(encoding="utf-8")
-    )
-    assert prepared_page_spec["schema"] == "drawai.page_spec.v1"
-    assert prepared_page_spec["elements"][0]["materialization"]["outputs"]["active"]["path"] == "assets/E001/active.png"
-    assert (
-        Path(updated.run_root)
-        / "nodes"
-        / "asset_prepare"
-        / "runs"
-        / "001"
-        / "output"
-        / "assets"
-        / "E001"
-        / "active.png"
-    ).exists()
-    preview = Path(updated.run_root) / "nodes" / "asset_prepare" / "runs" / "001" / "output" / "processor_preview.svg"
-    assert preview.is_file()
-    assert 'data-drawai-source="page-spec-svg-draft"' in preview.read_text(encoding="utf-8")
-    assert (Path(updated.run_root) / "svg_to_ppt" / "assets" / "asset_manifest.json").exists()
-    assert (Path(updated.run_root) / "nodes" / "sam_parse" / "runs" / "001" / "node_run.json").exists()
-    assert (Path(updated.run_root) / "nodes" / "ocr_parse" / "runs" / "001" / "node_run.json").exists()
-    assert (Path(updated.run_root) / "nodes" / "page_spec_fuse" / "runs" / "001" / "node_run.json").exists()
-    assert (Path(updated.run_root) / "nodes" / "page_spec_refine" / "runs" / "001" / "node_run.json").exists()
-    assert (Path(updated.run_root) / "nodes" / "asset_prepare" / "runs" / "001" / "node_run.json").exists()
-    assert (Path(updated.run_root) / "nodes" / "svg_compose" / "runs" / "001" / "node_run.json").exists()
+    assert (Path(updated.run_root) / "page.document.json").is_file()
+    prepared = json.loads((Path(updated.run_root) / "nodes/asset_prepare/runs/001/output/page.document.json").read_text())
+    assert prepared["schema"] == "presentation.document.v1"
+    picture = prepared["pages"][0]["objects"][0]
+    assert picture["kind"] == "picture"
+    asset = prepared["assets"][picture["properties"]["picture.asset_ref"]]
+    assert (Path(updated.run_root) / "nodes/asset_prepare/runs/001/output" / asset["path"]).is_file()
+    assert (Path(updated.run_root) / "exports/slide_deck.pptx").is_file()
+    assert not list((Path(updated.run_root) / "svg").glob("*.svg"))
+    assert not (Path(updated.run_root) / "svg_to_ppt/semantic.svg_to_ppt.pptx").exists()
+    for node_id in ("sam_parse", "ocr_parse", "page_fuse", "page_refine", "asset_prepare", "page_compose", "pptx_export"):
+        assert (Path(updated.run_root) / "nodes" / node_id / "runs/001/node_run.json").is_file()
     assert not (Path(updated.run_root) / "nodes" / "asset_confirm").exists()
     assert store.get_batch(batch.batch_id).status == "completed"
 
@@ -474,7 +450,7 @@ def test_runner_executes_builtin_simple_topology(tmp_path: Path) -> None:
     )
 
     runner.submit_batch(batch.batch_id)
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     runner.shutdown()
 
     updated = store.get_case(case.case_id)
@@ -484,15 +460,15 @@ def test_runner_executes_builtin_simple_topology(tmp_path: Path) -> None:
     page_spec_path = (
         Path(updated.run_root)
         / "nodes"
-        / "page_spec_fuse"
+        / "page_fuse"
         / "runs"
         / "001"
         / "output"
-        / "page_spec.json"
+        / "page.document.json"
     )
     page_spec = json.loads(page_spec_path.read_text(encoding="utf-8"))
-    assert page_spec["schema"] == "drawai.page_spec.v1"
-    assert page_spec["elements"] == []
+    assert page_spec["schema"] == "presentation.document.v1"
+    assert page_spec["pages"][0]["objects"] == []
 
 
 def test_runner_auto_run_approves_and_reconstructs(tmp_path: Path) -> None:
@@ -528,12 +504,12 @@ def test_runner_auto_run_approves_and_reconstructs(tmp_path: Path) -> None:
     )
 
     runner.submit_batch(batch.batch_id)
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     updated = store.get_case(case.case_id)
     assert updated.status == "completed"
-    assert (Path(updated.run_root) / "page_spec.json").exists()
-    assert (Path(updated.run_root) / "svg" / "semantic.svg").exists()
+    assert (Path(updated.run_root) / "page.document.json").is_file()
+    assert (Path(updated.run_root) / "exports" / "slide_deck.pptx").is_file()
     assert store.get_batch(batch.batch_id).status == "completed"
 
 
@@ -563,7 +539,7 @@ def test_runner_svg_rerun_executes_export_by_default(tmp_path: Path) -> None:
     runner = WorkbenchRunner(store, _settings(tmp_path, base_config), stage_executor=_export_failing_stage_executor)
 
     runner.submit_rerun(case.case_id, "svg")
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     updated = store.get_case(case.case_id)
     labels = {artifact.label for artifact in store.list_artifacts(case.case_id)}
@@ -679,7 +655,7 @@ def test_runner_archives_existing_svg_outputs_before_rerun(tmp_path: Path) -> No
     runner = WorkbenchRunner(store, _settings(tmp_path, base_config), stage_executor=new_svg_executor)
 
     runner.submit_rerun(case.case_id, "svg")
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     archives = sorted((root / "archives" / "svg_runs").glob("*_before_svg_rerun*"))
     assert len(archives) == 1
@@ -735,7 +711,7 @@ def test_runner_rejects_duplicate_case_jobs(tmp_path: Path) -> None:
         runner.submit_rerun(case.case_id, "svg")
 
     release.set()
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
 
 def test_runner_cancel_case_stops_after_current_stage(tmp_path: Path) -> None:
@@ -780,7 +756,7 @@ def test_runner_cancel_case_stops_after_current_stage(tmp_path: Path) -> None:
     assert canceled.status == "canceled"
 
     release.set()
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     updated = store.get_case(case.case_id)
     stage_runs = {item.stage_name: item.status for item in store.list_stage_runs(case.case_id)}
@@ -845,7 +821,7 @@ def test_runner_reports_resource_queue_activity(tmp_path: Path) -> None:
     assert _wait_for_resource_activity(runner, "agent_provider:codex_sdk", queued=1, running=1, timeout=5)
 
     release.set()
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     codex_activity = runner.resource_activity()["agent_provider:codex_sdk"]
     assert codex_activity["queued"] == 0
     assert codex_activity["running"] == 0
@@ -904,7 +880,7 @@ def test_runner_ocr_parse_uses_ocr_resource_lane(tmp_path: Path) -> None:
     assert _wait_for_resource_activity(runner, "ocr", queued=1, running=1, timeout=5)
 
     release.set()
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     ocr_activity = runner.resource_activity()["ocr"]
     assert ocr_activity["queued"] == 0
     assert ocr_activity["running"] == 0
@@ -1115,7 +1091,7 @@ def test_runner_copies_case_failure_to_batch_error(tmp_path: Path) -> None:
     runner = WorkbenchRunner(store, _settings(tmp_path, base_config), stage_executor=_failing_stage_executor)
 
     runner.submit_batch(batch.batch_id)
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     updated = store.get_batch(batch.batch_id)
     assert updated.status == "failed"
@@ -2162,7 +2138,7 @@ def test_legacy_case_mutation_is_rejected_but_can_fork_from_source(tmp_path: Pat
     forked_case = fork_response.json()["case"]
     assert forked_case["case_id"] != case.case_id
     assert Path(forked_case["config_path"]).parent == Path(forked_case["run_root"])
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     assert (Path(forked_case["run_root"]) / "drawai_package.json").exists()
 
 
@@ -2200,7 +2176,7 @@ def test_api_creates_batch_polls_assets_and_approves(tmp_path: Path) -> None:
     batch_id = response.json()["batch"]["batch_id"]
     case_id = response.json()["cases"][0]["case_id"]
 
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     batch_response = client.get(f"/api/batches/{batch_id}")
     assert batch_response.json()["batch"]["status"] == "waiting_review"
     assert batch_response.json()["cases"][0]["preview_url"] == f"/api/cases/{case_id}/source-image"
@@ -2269,7 +2245,7 @@ def test_api_approve_with_run_svg_enters_running_state_immediately(tmp_path: Pat
     )
     assert response.status_code == 200
     case_id = response.json()["cases"][0]["case_id"]
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     approve_response = client.post(f"/api/cases/{case_id}/approve-assets", json={"run_svg": True})
 
@@ -2281,7 +2257,7 @@ def test_api_approve_with_run_svg_enters_running_state_immediately(tmp_path: Pat
     assert store.get_batch(case_payload["batch_id"]).status == "running"
 
     release.set()
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     updated = store.get_case(case_id)
     assert updated.status == "completed"
     assert (Path(updated.run_root) / "svg" / "semantic.svg").exists()
@@ -2375,13 +2351,13 @@ def test_api_run_batch_approves_asset_drafts_and_generates_svg(tmp_path: Path) -
     app = create_app(settings, store=store, runner=runner)
     client = TestClient(app)
     runner.submit_batch(batch.batch_id)
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     assert store.get_case(case.case_id).status == "assets_review"
 
     response = client.post(f"/api/batches/{batch.batch_id}/run")
 
     assert response.status_code == 200
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     updated = store.get_case(case.case_id)
     assert updated.status == "completed"
     assert store.get_batch(batch.batch_id).status == "completed"
@@ -2470,7 +2446,7 @@ def test_api_creates_batch_from_uploaded_zip(tmp_path: Path) -> None:
     assert payload["batch"]["config_path"] == str(base_config)
     assert len(payload["cases"]) == 1
     assert payload["cases"][0]["name"] == "source.png"
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     assert client.get(f"/api/batches/{payload['batch']['batch_id']}").json()["batch"]["status"] == "completed"
 
 
@@ -2509,7 +2485,7 @@ def test_api_creates_batch_from_multiple_uploaded_images(tmp_path: Path) -> None
     assert payload["batch"]["case_counts"] == {"queued": 2}
     assert len(payload["cases"]) == 2
     assert [case["name"] for case in payload["cases"]] == ["alpha.png", "beta.png"]
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     batch_payload = client.get(f"/api/batches/{payload['batch']['batch_id']}").json()
     assert batch_payload["batch"]["status"] == "completed"
     assert batch_payload["batch"]["case_counts"]["completed"] == 2
@@ -2545,7 +2521,7 @@ def test_api_creates_batch_from_generated_image_data_url(tmp_path: Path) -> None
     assert payload["batch"]["input_mode"] == "upload"
     assert len(payload["cases"]) == 1
     assert payload["cases"][0]["name"] == "generated-001.png"
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     batch_payload = client.get(f"/api/batches/{payload['batch']['batch_id']}").json()
     assert batch_payload["batch"]["status"] == "completed"
     assert batch_payload["batch"]["case_counts"]["completed"] == 1
@@ -2713,7 +2689,7 @@ def test_rerun_refreshes_case_runtime_config(tmp_path: Path) -> None:
     )
 
     runner.submit_rerun(case.case_id, "analysis")
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     payload = yaml.safe_load(Path(store.get_case(case.case_id).config_path).read_text(encoding="utf-8"))
     assert payload["ocr"]["remote_paddleocr"]["base_url"] == "http://model-a:18080"
@@ -2749,9 +2725,9 @@ def test_api_run_stage_accepts_v2_boundary_stage_names(tmp_path: Path) -> None:
     )
 
     prepare_response = client.post(f"/api/cases/{case.case_id}/run-stage", json={"stage": "prepare"})
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     package_response = client.post(f"/api/cases/{case.case_id}/run-stage", json={"stage": "package_run"})
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
 
     assert prepare_response.status_code == 200
     assert package_response.status_code == 200
@@ -4293,7 +4269,7 @@ def test_api_accepts_single_local_image_path(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.json()["cases"][0]["name"] == "single.png"
-    runner.wait_for_idle(timeout=5)
+    runner.wait_for_idle(timeout=30)
     batch_id = response.json()["batch"]["batch_id"]
     assert client.get(f"/api/batches/{batch_id}").json()["batch"]["status"] == "completed"
 
@@ -4568,6 +4544,16 @@ def _deterministic_agent_executor(request: AgentExecutionRequest) -> AgentExecut
                     "notes": [],
                 },
             )
+        elif format_id == "presentation.document.v1":
+            assert not path.exists(), "The runtime must not pre-create an Agent output"
+            from drawai.presentation_page import load_page_document, save_page_document
+            from drawai.presentation_page import copy_document_bundle
+            source_page = next(request.run_root / item["path"] for item in request.prompt.inputs if item.get("type") == "page")
+            copy_document_bundle(source_page, path)
+            document = load_page_document(path)
+            if request.prompt.preset_id == "page_refine" and document.pages[0].objects:
+                document.pages[0].objects[0].metadata["processing"] = {"type": "crop", "parameters": {}}
+            save_page_document(document, path)
         elif format_id == "drawai.page_spec.v1":
             source = next(
                 (

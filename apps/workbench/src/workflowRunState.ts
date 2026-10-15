@@ -25,6 +25,7 @@ const PIPELINE_STAGE_ORDER = [
   "refine_elements",
   "plan_assets",
   "process_assets",
+  "compose_page",
   "compose_svg",
   "export",
   "package_run"
@@ -65,7 +66,7 @@ export function currentCaseRecord(detailCase: CaseRecord, progressCase?: CaseRec
   if (
     detailCase.status === "failed" &&
     Boolean(detailCase.error_message) &&
-    (progressCase.status === "queued" || progressCase.status === "analysis_running" || progressCase.status === "svg_running")
+    (progressCase.status === "queued" || progressCase.status === "analysis_running" || (progressCase.status === "svg_running" || progressCase.status === "page_running"))
   ) {
     return {
       ...detailCase,
@@ -170,7 +171,7 @@ export function workflowStageSpecState(
         state = "failed";
         meta = "失败";
         error = current.error_message;
-      } else if (current.status === "analysis_running" || current.status === "svg_running") {
+      } else if (current.status === "analysis_running" || (current.status === "svg_running" || current.status === "page_running")) {
         state = "running";
         meta = "正在运行";
       }
@@ -198,7 +199,7 @@ export function workflowStageSpecState(
       state = "failed";
       meta = "失败";
       error = current.error_message;
-    } else if (current.status === "analysis_running" || current.status === "svg_running") {
+    } else if (current.status === "analysis_running" || (current.status === "svg_running" || current.status === "page_running")) {
       state = "running";
       meta = "正在运行";
     }
@@ -319,6 +320,7 @@ export function workflowStageForNode(node: WorkflowNode): string {
     const processorId = String(node.config.processor_id || "");
     if (processorId === "sam_parse") return "sam_parse";
     if (processorId === "ocr_parse") return "ocr_parse";
+    if (processorId === "page_fuse" || processorId === "page_seed") return "fuse_elements";
     if (processorId === "page_spec_fuse") return "fuse_elements";
     if (processorId === "page_spec_refine") return "refine_elements";
     if (processorId === "asset_prepare") return "process_assets";
@@ -328,6 +330,7 @@ export function workflowStageForNode(node: WorkflowNode): string {
   }
   if (node.node_type === "agent") {
     const presetId = String(node.config.preset_id || "");
+    if (presetId === "page_compose") return "compose_page";
     if (presetId === "svg_generation") return "compose_svg";
     return "refine_elements";
   }
@@ -391,6 +394,7 @@ function stageReadyLabels(stage: string): string[] {
   if (stage === "refine_elements") return ["element_analysis", "refine_trace", "asset_draft"];
   if (stage === "plan_assets") return ["asset_manifest", "approved_asset_plan"];
   if (stage === "process_assets") return ["processor_trace"];
+  if (stage === "compose_page") return ["page_document", "page_preview"];
   if (stage === "compose_svg") return ["semantic_svg", "rendered_png", "svg_validation_report"];
   if (stage === "export") return ["pptx", "pptx_export_report"];
   return [];
@@ -405,7 +409,7 @@ function isStaleStage(staleFromStage: string, stage: string): boolean {
 }
 
 function isCurrentRunningStage(current: CaseRecord, stage: string): boolean {
-  if (current.status !== "analysis_running" && current.status !== "svg_running") return false;
+  if (current.status !== "analysis_running" && current.status !== "svg_running" && current.status !== "page_running") return false;
   return stageMatchesNode(current.stage, stage);
 }
 
