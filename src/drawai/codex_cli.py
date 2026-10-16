@@ -5,6 +5,17 @@ import shutil
 from pathlib import Path
 
 
+def resolve_codex_sdk_executable() -> str | None:
+    """Honor the runtime selected by the host before using the SDK's bundled CLI."""
+    explicit = os.environ.get("CODEX_CLI_PATH")
+    if not explicit:
+        return None
+    path = Path(explicit).expanduser().resolve(strict=True)
+    if not path.is_file():
+        raise ValueError(f"CODEX_CLI_PATH is not a file: {path}")
+    return str(path)
+
+
 def codex_executable_candidates(runtime_root: Path | None = None) -> list[Path]:
     roots: list[Path] = []
     if runtime_root is not None:

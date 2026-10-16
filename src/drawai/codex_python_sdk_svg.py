@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from . import model_runtime
+from .codex_cli import resolve_codex_sdk_executable
 
 
 CODEX_PYTHON_SDK_RUNNER = "codex_python_sdk_controlled"
@@ -326,6 +327,7 @@ def check_codex_python_sdk_connectivity(
         with _isolated_codex_home(run_cwd) as prepared_codex_home:
             with sdk.Codex(
                 sdk.CodexConfig(
+                    codex_bin=resolve_codex_sdk_executable(),
                     cwd=str(run_cwd),
                     config_overrides=controlled_codex_config_overrides(),
                     env=_codex_sdk_env(prepared_codex_home.codex_home),
@@ -784,6 +786,7 @@ class CodexPythonSdkSvgSession:
         try:
             self._codex_context = self._sdk.Codex(
                 self._sdk.CodexConfig(
+                    codex_bin=resolve_codex_sdk_executable(),
                     cwd=str(self.run_cwd),
                     config_overrides=self.overrides,
                     env=_codex_sdk_env(self._prepared_codex_home.codex_home, runtime_config=self.runtime_config),

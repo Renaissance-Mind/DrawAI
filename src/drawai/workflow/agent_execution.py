@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from drawai.acp_agent_presets import ACP_AGENT_BY_PROVIDER_ID
 from drawai.acp_agent import AcpAgentError, invoke_acp_agent_text
-from drawai.codex_cli import resolve_codex_executable
+from drawai.codex_cli import resolve_codex_executable, resolve_codex_sdk_executable
 from drawai.agent_cli_svg import AgentCliSvgError, invoke_agent_cli_text
 from drawai.codex_python_sdk_svg import (
     CODEX_SESSION_LOG_DIRS,
@@ -185,6 +185,7 @@ def _execute_codex_sdk_agent(
             try:
                 with sdk.Codex(
                     sdk.CodexConfig(
+                        codex_bin=resolve_codex_sdk_executable(),
                         cwd=str(_agent_cwd(request)),
                         config_overrides=controlled_codex_config_overrides(),
                         env=_codex_sdk_env(prepared_codex_home.codex_home),

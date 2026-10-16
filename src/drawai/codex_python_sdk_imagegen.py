@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 from PIL import Image
 
 from . import model_runtime
+from .codex_cli import resolve_codex_sdk_executable
 from .codex_python_sdk_svg import (
     CODEX_SDK_SESSION_EVENT_SCHEMA,
     CODEX_SDK_TURN_RESULT_SCHEMA,
@@ -215,6 +216,7 @@ def _invoke_codex_python_sdk_image_tool(
             )
             with sdk.Codex(
                 sdk.CodexConfig(
+                    codex_bin=resolve_codex_sdk_executable(),
                     cwd=str(run_cwd),
                     config_overrides=overrides,
                     env=_codex_sdk_env(prepared_codex_home.codex_home, runtime_config=runtime_settings),
@@ -358,6 +360,7 @@ def check_codex_python_sdk_imagegen_capability(
         with _isolated_codex_home(run_cwd) as prepared_codex_home:
             with sdk.Codex(
                 sdk.CodexConfig(
+                    codex_bin=resolve_codex_sdk_executable(),
                     cwd=str(run_cwd),
                     config_overrides=controlled_codex_config_overrides(
                         ("features.image_generation=true",)
