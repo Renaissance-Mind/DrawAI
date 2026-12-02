@@ -23,7 +23,7 @@ Use the same DrawAI installation in an Agent Session, the browser Workbench or C
 <a id="news"></a>
 ## 🔥 News
 
-- **2026.08** — Our paper, [*DrawAI: Agentic Benchmark and Workflow for Making Raster Images Editable*](https://arxiv.org/abs/2608.00548), is now available on arXiv.
+- Our paper, [*DrawAI: Agentic Benchmark and Workflow for Making Raster Images Editable*](https://arxiv.org/abs/2608.00548), is accepted by AAAI 2027.
 - **2026.08** — Added support for LLM APIs, with Agent SDK and API execution options.
 
 <a id="quick-start"></a>

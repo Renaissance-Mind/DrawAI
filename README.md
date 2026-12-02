@@ -23,7 +23,7 @@
 <a id="news"></a>
 ## 🔥 News
 
-- **2026.08** — DrawAI 论文《[DrawAI: Agentic Benchmark and Workflow for Making Raster Images Editable](https://arxiv.org/abs/2608.00548)》已在 arXiv 上线，欢迎阅读。
+- 我们的论文《[DrawAI: Agentic Benchmark and Workflow for Making Raster Images Editable](https://arxiv.org/abs/2608.00548)》已被 AAAI 2027 录用。
 - **2026.08** — 新增 LLM API 支持，支持 Agent SDK 与 API 执行。
 
 <a id="quick-start"></a>
